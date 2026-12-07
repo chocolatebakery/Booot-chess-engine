@@ -427,7 +427,7 @@ begin
    end else Board.Rule50:=0;
     inc(i); // После пробела
   //6. Счетчик целых ходов
-  if i<length(FEN) then
+  if i<=length(FEN) then
    begin
     str:='';
     for j:=i to length(FEN) do
@@ -449,6 +449,8 @@ begin
    rep.keys[i]:=0;
   // Работает в партии, когда устанавливается доска только  первого потока. В генераторе отрабатывает некорректно (потоки могут писать одновременно) и поэтому не используется.
   rep.cnt:=Board.Rule50;
+  if rep.cnt>100 then rep.cnt:=100;
+  if rep.cnt<0 then rep.cnt:=0;
   rep.keys[rep.cnt]:=Board.Key;
 end;
 

@@ -1,0 +1,846 @@
+unit uAtomicUci;
+
+{$IFDEF FPC}{$MODE Delphi}{$ENDIF}
+
+interface
+
+procedure AtomicUciMain;
+
+implementation
+
+uses Classes, SysUtils, SyncObjs, uBoard, uAtomicBoard, uAtomicOutcome, uAtomicSearch,
+  uAtomicSearchAdvanced, uAtomicNNUE;
+
+const
+  StartFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+  AtomicMaxSearchThreads = 64;
+  AtomicDefaultHashMB = 16;
+  AtomicMaxHashMB = 1024;
+
+type
+  TKeys = array of Int64;
+  TMoves = array of integer;
+  TSearchWorker = class(TThread)
+  private
+    FBoard: TBoard;
+    FKeys: TKeys;
+    FDepth: integer;
+    FNodeLimit: Int64;
+    FDeadline: QWord;
+    FStarted: TEvent;
+    FRestrictRoot: boolean;
+    FAllowedMoves: TMoves;
+    FNet: PAtomicNetwork;
+    FAdvanced, FUseLMR, FUseQuietHistory, FUseKillerMoves: boolean;
+    FMoveTable: PAtomicMoveTable;
+    FQuietHistory: TAtomicQuietHistory;
+    FKillerMoves: TAtomicKillerMoves;
+    FCaptureVictimWeight: integer;
+    FThreads: integer;
+    FHashMB: integer;
+    FParallelNodes: Int64;
+    procedure ExecuteParallel;
+    function CreateTable(bytes: QWord): PAtomicMoveTable;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const board: TBoard; const keys: TKeys; depth: integer;
+      nodeLimit: Int64; deadline: QWord; restrictRoot: boolean; const allowedMoves: TMoves;
+      net: PAtomicNetwork; advanced, useLMR, useQuietHistory, useKillerMoves: boolean;
+      captureVictimWeight, threads, hashMB: integer);
+    destructor Destroy; override;
+    function ShouldStop: boolean;
+    function ReserveNode: boolean;
+  end;
+
+  TParallelSearchTask = class(TThread)
+  private
+    FOwner: TSearchWorker;
+    FBoard: TBoard;
+    FKeys: TKeys;
+    FMoves: TMoves;
+    FDepth: integer;
+    FRootAlpha: integer;
+    FTable: PAtomicMoveTable;
+    FQuietHistory: PAtomicQuietHistory;
+    FKillerMoves: PAtomicKillerMoves;
+    FResult: TAtomicSearchResult;
+    FError: string;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(owner: TSearchWorker; depth, rootAlpha: integer; const moves: TMoves;
+      table: PAtomicMoveTable; quietHistory: PAtomicQuietHistory; killerMoves: PAtomicKillerMoves);
+  end;
+
+var OutputLock: TRTLCriticalSection;
+
+procedure SendLine(const s: string);
+begin
+  EnterCriticalSection(OutputLock);
+  try
+    Writeln(s);
+    Flush(Output);
+  finally
+    LeaveCriticalSection(OutputLock);
+  end;
+end;
+
+function ShouldStopSearch(context: Pointer): boolean;
+begin
+  Result := TSearchWorker(context).ShouldStop;
+end;
+
+function ShouldStopParallelSearch(context: Pointer): boolean;
+begin
+  Result := not TSearchWorker(context).ReserveNode;
+end;
+
+constructor TSearchWorker.Create(const board: TBoard; const keys: TKeys; depth: integer;
+  nodeLimit: Int64; deadline: QWord; restrictRoot: boolean; const allowedMoves: TMoves;
+  net: PAtomicNetwork; advanced, useLMR, useQuietHistory, useKillerMoves: boolean;
+  captureVictimWeight, threads, hashMB: integer);
+begin
+  inherited Create(true);
+  FreeOnTerminate := false;
+  FStarted := TEvent.Create(nil, true, false, '');
+  FBoard := board;
+  FKeys := Copy(keys, 0, Length(keys));
+  FDepth := depth;
+  FNodeLimit := nodeLimit;
+  FDeadline := deadline;
+  FRestrictRoot := restrictRoot;
+  FAllowedMoves := Copy(allowedMoves, 0, Length(allowedMoves));
+  FNet := net;
+  FAdvanced := advanced;
+  FUseLMR := useLMR;
+  FUseQuietHistory := useQuietHistory;
+  FUseKillerMoves := useKillerMoves;
+  FCaptureVictimWeight := captureVictimWeight;
+  FThreads := threads;
+  FHashMB := hashMB;
+  FParallelNodes := 0;
+  FMoveTable := nil;
+end;
+
+destructor TSearchWorker.Destroy;
+begin
+  AtomicTTFree(FMoveTable);
+  FStarted.Free;
+  inherited Destroy;
+end;
+
+function TSearchWorker.CreateTable(bytes: QWord): PAtomicMoveTable;
+begin
+  Result := nil;
+  try
+    Result := AtomicTTCreateBytes(bytes);
+  except
+    on e: EOutOfMemory do
+      SendLine('info string Hash allocation failed; continuing without this table');
+  end;
+end;
+
+function TSearchWorker.ShouldStop: boolean;
+begin
+  Result := Terminated or ((FDeadline <> 0) and (GetTickCount64 >= FDeadline));
+end;
+
+function TSearchWorker.ReserveNode: boolean;
+var current: Int64;
+begin
+  Result := false;
+  if ShouldStop then Exit;
+  // Timed/depth searches have no global node cap; avoid an atomic write on
+  // every node and aggregate the private counters after the tasks finish.
+  if FNodeLimit = 0 then Exit(true);
+  repeat
+    current := InterlockedCompareExchange64(FParallelNodes, 0, 0);
+    if current >= FNodeLimit then Exit;
+  until InterlockedCompareExchange64(FParallelNodes, current + 1, current) = current;
+  Result := true;
+end;
+
+constructor TParallelSearchTask.Create(owner: TSearchWorker; depth, rootAlpha: integer;
+  const moves: TMoves; table: PAtomicMoveTable; quietHistory: PAtomicQuietHistory;
+  killerMoves: PAtomicKillerMoves);
+begin
+  inherited Create(true);
+  FreeOnTerminate := false;
+  FOwner := owner;
+  FBoard := owner.FBoard;
+  FKeys := Copy(owner.FKeys, 0, Length(owner.FKeys));
+  FMoves := Copy(moves, 0, Length(moves));
+  FDepth := depth;
+  FRootAlpha := rootAlpha;
+  FTable := table;
+  FQuietHistory := quietHistory;
+  FKillerMoves := killerMoves;
+end;
+
+procedure TParallelSearchTask.Execute;
+begin
+  try
+    if FOwner.FAdvanced then
+      FResult := AtomicAdvancedSearch(FBoard, FDepth, 0, FKeys, nil, nil,
+        FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, true, true,
+        FTable, FOwner.FCaptureVictimWeight, FRootAlpha, FOwner.FUseLMR, nil,
+        FOwner.FUseQuietHistory, FQuietHistory, FOwner.FUseKillerMoves, FKillerMoves)
+    else
+      FResult := AtomicNNSearchRestricted(FBoard, FDepth, 0, FKeys,
+        FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves);
+  except
+    on e: Exception do
+    begin
+      FError := e.ClassName + ': ' + e.Message;
+      FOwner.Terminate;
+    end;
+  end;
+end;
+
+procedure TSearchWorker.ExecuteParallel;
+var rootMoves: TMoveList; count, i, j, kept, workerCount, depth, bestMove,
+    bestScore, matePly, score, firstMove: integer; permitted, complete: boolean;
+    outcome: TAtomicOutcome; groups: array of TMoves;
+    tables: array of PAtomicMoveTable; tasks: array of TParallelSearchTask;
+    histories: array of TAtomicQuietHistory; historyPtr: PAtomicQuietHistory;
+    killers: array of TAtomicKillerMoves; killerPtr: PAtomicKillerMoves;
+    resultAtDepth: TAtomicSearchResult; s: string; totalNodes: Int64;
+begin
+  bestMove := 0;
+  totalNodes := 0;
+  outcome := AtomicOutcomeWithLegalMoves(FBoard, true, FKeys, rootMoves, count);
+  if outcome <> aoOngoing then
+  begin
+    case outcome of
+      aoWin: s := 'mate 0';
+      aoLoss, aoCheckmate: s := 'mate 0';
+    else s := 'cp 0'; end;
+    SendLine('info depth 1 score ' + s + ' nodes 0');
+    SendLine('bestmove 0000');
+    Exit;
+  end;
+  if FRestrictRoot then
+  begin
+    kept := 0;
+    for i := 0 to count - 1 do
+    begin
+      permitted := false;
+      for j := 0 to High(FAllowedMoves) do
+        if rootMoves[i].move = FAllowedMoves[j] then begin permitted := true; Break; end;
+      if permitted then begin rootMoves[kept] := rootMoves[i]; Inc(kept); end;
+    end;
+    count := kept;
+  end;
+  if count = 0 then begin SendLine('bestmove 0000'); Exit; end;
+  bestMove := rootMoves[0].move;
+  workerCount := FThreads;
+  if workerCount > count - 1 then workerCount := count - 1;
+  SetLength(groups, workerCount);
+  SetLength(tables, workerCount);
+  SetLength(tasks, workerCount);
+  if FUseQuietHistory then SetLength(histories, workerCount);
+  if FUseKillerMoves then SetLength(killers, workerCount);
+  try
+   try
+    if FAdvanced then
+    begin
+      // The first root move runs before the groups, so it can reuse table 0.
+      // A single legal root move still needs a table for that first search.
+      kept := workerCount;
+      if kept = 0 then kept := 1;
+      if not ShouldStop then
+        FMoveTable := CreateTable(QWord(FHashMB) * 1024 * 1024 div QWord(kept));
+      if workerCount > 0 then tables[0] := FMoveTable;
+      for i := 1 to workerCount - 1 do
+        if not ShouldStop then
+          tables[i] := CreateTable(QWord(FHashMB) * 1024 * 1024 div QWord(kept));
+    end;
+    for depth := 1 to FDepth do
+    begin
+      if ShouldStop or ((FNodeLimit > 0) and
+        (InterlockedCompareExchange64(FParallelNodes, 0, 0) >= FNodeLimit)) then Break;
+      // Establish a sound root bound with the previous iteration's best
+      // move. The remaining groups use that bound, but never share TT state.
+      firstMove := bestMove;
+      if FAdvanced then
+        resultAtDepth := AtomicAdvancedSearch(FBoard, depth, 0, FKeys, nil, nil,
+          FNet, ShouldStopParallelSearch, Self, true, [firstMove], true, true,
+          FMoveTable, FCaptureVictimWeight, -AtomicMateScore - 1, FUseLMR, nil,
+          FUseQuietHistory, @FQuietHistory, FUseKillerMoves, @FKillerMoves)
+      else
+        resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, 0, FKeys,
+          FNet, ShouldStopParallelSearch, Self, true, [firstMove]);
+      Inc(totalNodes, resultAtDepth.Nodes);
+      if not resultAtDepth.Complete or (resultAtDepth.Move = 0) then Break;
+      bestScore := resultAtDepth.Score;
+      for i := 0 to workerCount - 1 do SetLength(groups[i], 0);
+      j := 0;
+      for i := 0 to count - 1 do
+      begin
+        if rootMoves[i].move = firstMove then Continue;
+        kept := Length(groups[j]);
+        SetLength(groups[j], kept + 1);
+        groups[j][kept] := rootMoves[i].move;
+        Inc(j);
+        if j = workerCount then j := 0;
+      end;
+      try
+        try
+          for i := 0 to workerCount - 1 do
+          begin
+            historyPtr := nil;
+            if FUseQuietHistory then
+              if i = 0 then historyPtr := @FQuietHistory else historyPtr := @histories[i];
+            killerPtr := nil;
+            if FUseKillerMoves then
+              if i = 0 then killerPtr := @FKillerMoves else killerPtr := @killers[i];
+            tasks[i] := TParallelSearchTask.Create(Self, depth, bestScore, groups[i], tables[i], historyPtr, killerPtr);
+            tasks[i].Start;
+          end;
+        except
+          Terminate;
+          raise;
+        end;
+        for i := 0 to workerCount - 1 do tasks[i].WaitFor;
+        complete := true;
+        for i := 0 to workerCount - 1 do
+        begin
+          Inc(totalNodes, tasks[i].FResult.Nodes);
+          if tasks[i].FError <> '' then
+          begin
+            SendLine('info string search worker failed: ' + tasks[i].FError);
+            complete := false;
+          end
+          else if not tasks[i].FResult.Complete then complete := false
+          else if tasks[i].FResult.Score > bestScore then
+          begin
+            bestScore := tasks[i].FResult.Score;
+            resultAtDepth := tasks[i].FResult;
+          end;
+        end;
+      finally
+        for i := 0 to workerCount - 1 do
+          if tasks[i] <> nil then
+          begin
+            if tasks[i].Suspended then
+            begin
+              tasks[i].Terminate;
+              tasks[i].Start;
+            end;
+            tasks[i].WaitFor;
+            FreeAndNil(tasks[i]);
+          end;
+      end;
+      if not complete or (resultAtDepth.Move = 0) then Break;
+      bestMove := resultAtDepth.Move;
+      score := resultAtDepth.Score;
+      if Abs(score) >= AtomicMateScore - AtomicSearchMaxPly then
+      begin
+        matePly := AtomicMateScore - Abs(score);
+        if score < 0 then matePly := -((matePly + 1) div 2)
+        else matePly := (matePly + 1) div 2;
+        s := 'mate ' + IntToStr(matePly);
+      end else s := 'cp ' + IntToStr(score);
+      SendLine('info depth ' + IntToStr(depth) + ' score ' + s + ' nodes ' +
+        IntToStr(totalNodes) + ' pv ' + StringMove(bestMove));
+      if Abs(score) >= AtomicMateScore - AtomicSearchMaxPly then Break;
+    end;
+  finally
+    for i := 1 to workerCount - 1 do
+      AtomicTTFree(tables[i]);
+  end;
+  except
+    on e: Exception do SendLine('info string parallel search failed: ' + e.ClassName + ': ' + e.Message);
+  end;
+  if FNodeLimit > 0 then totalNodes := InterlockedCompareExchange64(FParallelNodes, 0, 0);
+  SendLine('info nodes ' + IntToStr(totalNodes));
+  SendLine('bestmove ' + StringMove(bestMove));
+end;
+
+procedure TSearchWorker.Execute;
+var depth, bestMove, remaining, matePly: integer; totalNodes: Int64;
+    resultAtDepth: TAtomicSearchResult; s: string;
+begin
+  FStarted.SetEvent;
+  if FThreads > 1 then
+  begin
+    ExecuteParallel;
+    Exit;
+  end;
+  if FAdvanced and not ShouldStop then
+    FMoveTable := CreateTable(QWord(FHashMB) * 1024 * 1024);
+  bestMove := 0;
+  totalNodes := 0;
+  for depth := 1 to FDepth do
+  begin
+    if ShouldStop then Break;
+    remaining := 0;
+    if FNodeLimit > 0 then
+    begin
+      if totalNodes >= FNodeLimit then Break;
+      if FNodeLimit - totalNodes > High(integer) then remaining := High(integer)
+      else remaining := FNodeLimit - totalNodes;
+    end;
+    if FAdvanced then
+      resultAtDepth := AtomicAdvancedSearch(FBoard, depth, remaining, FKeys, nil, nil,
+        FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
+        FCaptureVictimWeight, -AtomicMateScore - 1, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
+        FUseKillerMoves, @FKillerMoves)
+    else
+      resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, remaining, FKeys,
+        FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves);
+    Inc(totalNodes, resultAtDepth.Nodes);
+    // Keep a legal fallback even when the first iteration was interrupted.
+    if (bestMove = 0) and (resultAtDepth.Move <> 0) then bestMove := resultAtDepth.Move;
+    if not resultAtDepth.Complete then Break;
+    bestMove := resultAtDepth.Move;
+    if Abs(resultAtDepth.Score) >= AtomicMateScore - AtomicSearchMaxPly then
+    begin
+      matePly := AtomicMateScore - Abs(resultAtDepth.Score);
+      if resultAtDepth.Score < 0 then matePly := -((matePly + 1) div 2)
+      else matePly := (matePly + 1) div 2;
+      s := 'mate ' + IntToStr(matePly);
+    end else s := 'cp ' + IntToStr(resultAtDepth.Score);
+    if bestMove = 0 then
+      SendLine('info depth ' + IntToStr(depth) + ' score ' + s + ' nodes ' + IntToStr(totalNodes))
+    else
+      SendLine('info depth ' + IntToStr(depth) + ' score ' + s + ' nodes ' + IntToStr(totalNodes) + ' pv ' + StringMove(bestMove));
+    if (resultAtDepth.Outcome <> aoOngoing) or (bestMove = 0) then Break;
+  end;
+  // A stop can arrive before depth 1 starts: still produce a legal move when
+  // one exists, without evaluating a terminal position.
+  if (bestMove = 0) and (AtomicOutcomeWithHistory(FBoard, true, FKeys) = aoOngoing) then
+  begin
+    if FAdvanced then
+      resultAtDepth := AtomicAdvancedSearch(FBoard, 1, 1, FKeys, nil, nil,
+        FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
+        FCaptureVictimWeight, -AtomicMateScore - 1, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
+        FUseKillerMoves, @FKillerMoves)
+    else
+      resultAtDepth := AtomicNNSearchRestricted(FBoard, 1, 1, FKeys,
+        FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves);
+    bestMove := resultAtDepth.Move;
+  end;
+  if bestMove = 0 then SendLine('bestmove 0000')
+  else SendLine('bestmove ' + StringMove(bestMove));
+end;
+
+procedure StopWorker(var worker: TSearchWorker);
+begin
+  if worker = nil then Exit;
+  worker.Terminate;
+  worker.WaitFor;
+  FreeAndNil(worker);
+end;
+
+procedure SplitWords(const line: string; words: TStrings);
+var i, start: integer;
+begin
+  words.Clear;
+  i := 1;
+  while i <= Length(line) do
+  begin
+    while (i <= Length(line)) and (line[i] <= ' ') do Inc(i);
+    start := i;
+    while (i <= Length(line)) and (line[i] > ' ') do Inc(i);
+    if i > start then words.Add(Copy(line, start, i - start));
+  end;
+end;
+
+function ValidFen(words: TStrings; offset: integer): boolean;
+var s, castling: string; i, rank, files, wk, bk, pieces, value, color, typ, extras: integer;
+    c: char; counts: array[White..Black, Pawn..King] of integer;
+begin
+  Result := false;
+  if words.Count < offset + 6 then Exit;
+  FillChar(counts, SizeOf(counts), 0);
+  s := words[offset];
+  rank := 0; files := 0; wk := 0; bk := 0; pieces := 0;
+  for i := 1 to Length(s) do
+  begin
+    c := s[i];
+    if c = '/' then
+    begin
+      if (files <> 8) or (rank >= 7) then Exit;
+      Inc(rank); files := 0;
+    end
+    else if c in ['1'..'8'] then Inc(files, Ord(c) - Ord('0'))
+    else if c in ['P','N','B','R','Q','K','p','n','b','r','q','k'] then
+    begin
+      Inc(files); Inc(pieces);
+      if c = 'K' then Inc(wk);
+      if c = 'k' then Inc(bk);
+      if (c in ['P', 'p']) and ((rank = 0) or (rank = 7)) then Exit;
+      if c in ['A'..'Z'] then color := White else color := Black;
+      case UpCase(c) of
+        'P': typ := Pawn; 'N': typ := Knight; 'B': typ := Bishop;
+        'R': typ := Rook; 'Q': typ := Queen; 'K': typ := King;
+      else Exit;
+      end;
+      Inc(counts[color, typ]);
+    end else Exit;
+    if files > 8 then Exit;
+  end;
+  if (rank <> 7) or (files <> 8) or (wk > 1) or (bk > 1) or
+     (wk + bk = 0) or (pieces > 32) then Exit;
+  for color := White to Black do
+  begin
+    pieces := 0;
+    for typ := Pawn to King do Inc(pieces, counts[color, typ]);
+    if (pieces > 16) or (counts[color, Pawn] > 8) then Exit;
+    extras := 0;
+    if counts[color, Queen] > 1 then Inc(extras, counts[color, Queen] - 1);
+    for typ := Knight to Rook do
+      if counts[color, typ] > 2 then Inc(extras, counts[color, typ] - 2);
+    if extras > 8 - counts[color, Pawn] then Exit;
+  end;
+  if (words[offset + 1] <> 'w') and (words[offset + 1] <> 'b') then Exit;
+  castling := words[offset + 2];
+  if castling <> '-' then
+  begin
+    if Length(castling) > 4 then Exit;
+    for i := 1 to Length(castling) do
+      if not (castling[i] in ['K','Q','k','q']) or
+         (Pos(castling[i], Copy(castling, i + 1, Length(castling))) > 0) then Exit;
+  end;
+  s := words[offset + 3];
+  if (s <> '-') and ((Length(s) <> 2) or not (s[1] in ['a'..'h']) or
+     not (s[2] in ['3','6'])) then Exit;
+  if not TryStrToInt(words[offset + 4], value) or (value < 0) then Exit;
+  if not TryStrToInt(words[offset + 5], value) or (value < 1) then Exit;
+  Result := true;
+end;
+
+function SetPosition(words: TStrings; var board: TBoard; var keys: TKeys): boolean;
+const MaxPositionKeys = AtomicSearchMaxHistory - AtomicSearchMaxPly - 1;
+var fen: string; i, n, startMoves, pawnSquare, originSquare, enemyPawn: integer;
+    candidate: TBoard; candidateKeys: TKeys; undo: TAtomicUndo;
+begin
+  Result := false;
+  if words.Count < 2 then Exit;
+  if words[1] = 'startpos' then begin fen := StartFen; startMoves := 2; end
+  else if words[1] = 'fen' then
+  begin
+    if not ValidFen(words, 2) then Exit;
+    fen := words[2];
+    for i := 3 to 7 do fen := fen + ' ' + words[i];
+    startMoves := 8;
+  end else Exit;
+  FillChar(candidate, SizeOf(candidate), 0);
+  SetBoard(fen, candidate);
+  AtomicRefresh(candidate);
+  if candidate.EnPassSq <> NonSq then
+  begin
+    if candidate.SideToMove = White then enemyPawn := -Pawn else enemyPawn := Pawn;
+    pawnSquare := candidate.EnPassSq - PawnPush[candidate.SideToMove];
+    originSquare := candidate.EnPassSq + PawnPush[candidate.SideToMove];
+    if (candidate.Pos[candidate.EnPassSq] <> Empty) or (pawnSquare < 0) or (pawnSquare > 63) or
+       (originSquare < 0) or (originSquare > 63) then Exit;
+    if (candidate.Pos[pawnSquare] <> enemyPawn) or (candidate.Pos[originSquare] <> Empty) then Exit;
+    if ((candidate.SideToMove = White) and (candidate.EnPassSq div 8 <> 5)) or
+       ((candidate.SideToMove = Black) and (candidate.EnPassSq div 8 <> 2)) then Exit;
+  end;
+  if ((candidate.CastleRights and WhiteShortCastleMask) <> 0) and
+     ((candidate.Pos[4] <> King) or (candidate.Pos[7] <> Rook)) then Exit;
+  if ((candidate.CastleRights and WhiteLongCastleMask) <> 0) and
+     ((candidate.Pos[4] <> King) or (candidate.Pos[0] <> Rook)) then Exit;
+  if ((candidate.CastleRights and BlackShortCastleMask) <> 0) and
+     ((candidate.Pos[60] <> -King) or (candidate.Pos[63] <> -Rook)) then Exit;
+  if ((candidate.CastleRights and BlackLongCastleMask) <> 0) and
+     ((candidate.Pos[60] <> -King) or (candidate.Pos[56] <> -Rook)) then Exit;
+  SetLength(candidateKeys, 0);
+  if startMoves < words.Count then
+  begin
+    if words[startMoves] <> 'moves' then Exit;
+    for i := startMoves + 1 to words.Count - 1 do
+    begin
+      n := Length(candidateKeys);
+      // UCI can send the complete game, even after hundreds of moves. Keep a
+      // bounded suffix while leaving enough room for the search stack.
+      if n >= MaxPositionKeys then
+      begin
+        System.Move(candidateKeys[1], candidateKeys[0], (n - 1) * SizeOf(Int64));
+        Dec(n);
+        SetLength(candidateKeys, n);
+      end;
+      SetLength(candidateKeys, n + 1);
+      candidateKeys[n] := AtomicRepetitionKey(candidate);
+      if not AtomicTryUciMove(words[i], candidate, undo) then Exit;
+      // A capture or pawn move is irreversible, so earlier positions cannot
+      // recur. Retain the current reversible segment for repetition detection.
+      if candidate.Rule50 = 0 then SetLength(candidateKeys, 0);
+    end;
+  end;
+  board := candidate;
+  keys := candidateKeys;
+  Result := true;
+end;
+
+function NumberAfter(words: TStrings; const name: string; fallback: Int64): Int64;
+var i: integer; value: Int64;
+begin
+  Result := fallback;
+  for i := 1 to words.Count - 2 do
+    if (words[i] = name) and TryStrToInt64(words[i + 1], value) then Exit(value);
+end;
+
+procedure FindRootMoves(words: TStrings; var board: TBoard; out restrictRoot: boolean; var allowed: TMoves);
+var i, j, count, n: integer; candidates: TMoveList; token: string;
+begin
+  SetLength(allowed, 0);
+  i := words.IndexOf('searchmoves');
+  restrictRoot := i >= 0;
+  if not restrictRoot then Exit;
+  count := AtomicLegalMoves(board, candidates);
+  Inc(i);
+  while i < words.Count do
+  begin
+    token := words[i];
+    if (token = 'depth') or (token = 'nodes') or (token = 'movetime') or
+       (token = 'wtime') or (token = 'btime') or (token = 'winc') or
+       (token = 'binc') or (token = 'movestogo') or (token = 'infinite') or
+       (token = 'mate') or (token = 'ponder') then Break;
+    for j := 0 to count - 1 do
+      if StringMove(candidates[j].move) = token then
+      begin
+        n := Length(allowed);
+        SetLength(allowed, n + 1);
+        allowed[n] := candidates[j].move;
+        Break;
+      end;
+    Inc(i);
+  end;
+end;
+
+procedure AtomicUciMain;
+var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearchWorker;
+    depth: integer; nodes, remaining, incTime, moveTime, timeBudget, depthValue: Int64; deadline: QWord;
+    restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves: boolean; allowedMoves: TMoves;
+    net, newNet: PAtomicNetwork; filename, error: string; i, valueIndex, captureVictimWeight, paramValue, searchThreads, hashMB: integer;
+    accumulator: TAtomicAccumulator; outcome: TAtomicOutcome;
+begin
+  InitCriticalSection(OutputLock);
+  words := TStringList.Create;
+  worker := nil;
+  advanced := true;
+  useLMR := true;
+  useQuietHistory := true;
+  useKillerMoves := false;
+  searchThreads := 1;
+  hashMB := AtomicDefaultHashMB;
+  captureVictimWeight := AtomicCaptureVictimWeightDefault;
+  New(net);
+  AtomicNNRandom(NNDefaultSeed, net^);
+  try
+    FillChar(board, SizeOf(board), 0);
+    SetBoard(StartFen, board);
+    AtomicRefresh(board);
+    while not Eof(Input) do
+    begin
+      ReadLn(line);
+      SplitWords(line, words);
+      if words.Count = 0 then Continue;
+      if words[0] = 'quit' then Break
+      else if words[0] = 'uci' then
+      begin
+        SendLine('id name Booot-Atomic experimental');
+        SendLine('id author Alex Morozov and Booot-Atomic contributors');
+        SendLine('option name UCI_Variant type combo default atomic var atomic');
+        SendLine('option name Threads type spin default 1 min 1 max ' + IntToStr(AtomicMaxSearchThreads));
+        SendLine('option name Hash type spin default 16 min 1 max ' + IntToStr(AtomicMaxHashMB));
+        SendLine('option name LMR type check default true');
+        SendLine('option name QuietHistory type check default true');
+        SendLine('option name KillerMoves type check default false');
+        SendLine('option name EvalFile type string default <internal>');
+        SendLine('option name SearchMode type combo default atomic var atomic var reference');
+        SendLine('option name CaptureVictimWeight type spin default 0 min -200 max 200');
+        SendLine('uciok');
+      end
+      else if words[0] = 'isready' then SendLine('readyok')
+      else if words[0] = 'stop' then StopWorker(worker)
+      else if (words[0] = 'setoption') and (words.Count >= 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'killermoves') and
+              (LowerCase(words[3]) = 'value') then
+      begin
+        if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
+        begin
+          StopWorker(worker);
+          useKillerMoves := LowerCase(words[4]) = 'true';
+        end;
+      end
+      else if (words[0] = 'setoption') and (words.Count >= 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'quiethistory') and
+              (LowerCase(words[3]) = 'value') then
+      begin
+        if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
+        begin
+          StopWorker(worker);
+          useQuietHistory := LowerCase(words[4]) = 'true';
+        end;
+      end
+      else if (words[0] = 'setoption') and (words.Count >= 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'lmr') and
+              (LowerCase(words[3]) = 'value') then
+      begin
+        if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
+        begin
+          StopWorker(worker);
+          useLMR := LowerCase(words[4]) = 'true';
+        end;
+      end
+      else if (words[0] = 'setoption') and (words.Count >= 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'hash') and
+              (LowerCase(words[3]) = 'value') then
+      begin
+        if TryStrToInt(words[4], paramValue) and (paramValue >= 1) and
+           (paramValue <= AtomicMaxHashMB) then
+        begin
+          StopWorker(worker);
+          hashMB := paramValue;
+        end;
+      end
+      else if (words[0] = 'setoption') and (words.Count >= 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'threads') and
+              (LowerCase(words[3]) = 'value') then
+      begin
+        if TryStrToInt(words[4], paramValue) and (paramValue >= 1) and
+           (paramValue <= AtomicMaxSearchThreads) then
+        begin
+          StopWorker(worker);
+          searchThreads := paramValue;
+        end;
+      end
+      else if (words[0] = 'setoption') and (words.Count >= 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'capturevictimweight') and
+              (LowerCase(words[3]) = 'value') then
+      begin
+        if TryStrToInt(words[4], paramValue) and (paramValue >= AtomicCaptureVictimWeightMin) and
+           (paramValue <= AtomicCaptureVictimWeightMax) then
+        begin
+          StopWorker(worker);
+          captureVictimWeight := paramValue;
+        end;
+      end
+      else if (words[0] = 'setoption') and (words.Count >= 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'searchmode') and
+              (LowerCase(words[3]) = 'value') then
+      begin
+        if (LowerCase(words[4]) = 'atomic') or (LowerCase(words[4]) = 'reference') then
+        begin
+          StopWorker(worker);
+          advanced := LowerCase(words[4]) = 'atomic';
+        end;
+      end
+      else if (words[0] = 'setoption') and (words.Count >= 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'evalfile') then
+      begin
+        valueIndex := words.IndexOf('value');
+        if (valueIndex >= 0) and (valueIndex + 1 < words.Count) then
+        begin
+          filename := words[valueIndex + 1];
+          for i := valueIndex + 2 to words.Count - 1 do filename := filename + ' ' + words[i];
+          StopWorker(worker);
+          New(newNet);
+          if (filename = '<internal>') or (filename = 'internal') then
+          begin
+            AtomicNNRandom(NNDefaultSeed, newNet^);
+            Dispose(net);
+            net := newNet;
+            SendLine('info string NNUE internal seed ' + IntToStr(NNDefaultSeed));
+          end
+          else if AtomicNNLoad(filename, newNet^, error) then
+          begin
+            Dispose(net);
+            net := newNet;
+            SendLine('info string NNUE loaded ' + filename);
+          end
+          else
+          begin
+            Dispose(newNet);
+            SendLine('info string NNUE load failed: ' + error);
+          end;
+        end;
+      end
+      else if words[0] = 'ucinewgame' then
+      begin
+        StopWorker(worker);
+        SetBoard(StartFen, board);
+        AtomicRefresh(board);
+        SetLength(keys, 0);
+      end
+      else if words[0] = 'position' then
+      begin
+        StopWorker(worker);
+        if not SetPosition(words, board, keys) then SendLine('info string invalid position or illegal move');
+      end
+      else if words[0] = 'perft' then
+      begin
+        StopWorker(worker);
+        depth := -1;
+        if (words.Count > 1) and not TryStrToInt(words[1], depth) then depth := -1;
+        if (depth >= 0) and (depth <= 8) then
+          SendLine('Perft ' + IntToStr(depth) + ' - ' + IntToStr(AtomicPerft(board, depth)) + ' nodes');
+      end
+      else if words[0] = 'eval' then
+      begin
+        StopWorker(worker);
+        outcome := AtomicOutcomeWithHistory(board, true, keys);
+        if outcome <> aoOngoing then SendLine('info string NNUE skipped terminal position')
+        else
+        begin
+          AtomicNNRefresh(net^, board, accumulator);
+          SendLine('info string NNUE score cp ' + IntToStr(AtomicNNEvaluate(net^, board, accumulator)));
+        end;
+      end
+      else if words[0] = 'go' then
+      begin
+        StopWorker(worker);
+        depthValue := NumberAfter(words, 'depth', AtomicSearchMaxPly);
+        if depthValue < 1 then depthValue := 1;
+        if depthValue > AtomicSearchMaxPly then depthValue := AtomicSearchMaxPly;
+        depth := depthValue;
+        nodes := NumberAfter(words, 'nodes', 0);
+        if nodes < 0 then nodes := 0;
+        moveTime := NumberAfter(words, 'movetime', -1);
+        if board.SideToMove = White then
+        begin remaining := NumberAfter(words, 'wtime', -1); incTime := NumberAfter(words, 'winc', 0); end
+        else begin remaining := NumberAfter(words, 'btime', -1); incTime := NumberAfter(words, 'binc', 0); end;
+        deadline := 0;
+        // A practically unlimited clock should not overflow the monotonic timer.
+        if moveTime > 2147483647 then moveTime := 2147483647;
+        if remaining > 2147483647 then remaining := 2147483647;
+        if incTime > 2147483647 then incTime := 2147483647;
+        if words.IndexOf('infinite') >= 0 then begin moveTime := -1; remaining := -1; end;
+        if moveTime >= 0 then
+        begin
+          if moveTime < 1 then moveTime := 1;
+          deadline := GetTickCount64 + QWord(moveTime);
+        end
+        else if remaining >= 0 then
+        begin
+          if incTime < 0 then incTime := 0;
+          timeBudget := remaining div 30 + incTime div 2;
+          if timeBudget < 1 then timeBudget := 1;
+          if timeBudget > remaining then timeBudget := remaining;
+          if timeBudget < 1 then timeBudget := 1;
+          deadline := GetTickCount64 + QWord(timeBudget);
+        end;
+        FindRootMoves(words, board, restrictRoot, allowedMoves);
+        worker := TSearchWorker.Create(board, keys, depth, nodes, deadline, restrictRoot, allowedMoves, net,
+          advanced, useLMR, useQuietHistory, useKillerMoves, captureVictimWeight, searchThreads, hashMB);
+        worker.Start;
+        // FPC may skip Execute when a suspended thread is terminated before
+        // it starts, which would otherwise lose the required bestmove reply.
+        worker.FStarted.WaitFor(INFINITE);
+      end;
+    end;
+  finally
+    StopWorker(worker);
+    Dispose(net);
+    words.Free;
+    DoneCriticalSection(OutputLock);
+  end;
+end;
+
+end.

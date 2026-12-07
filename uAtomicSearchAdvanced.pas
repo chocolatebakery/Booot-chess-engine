@@ -1,0 +1,504 @@
+unit uAtomicSearchAdvanced;
+
+{$IFDEF FPC}{$MODE Delphi}{$ENDIF}
+
+// Atomic search using legal Atomic moves, PVS and a conservative quiescence.
+// The simpler uAtomicSearch remains available as a differential reference.
+interface
+
+uses uBoard, uAtomicOutcome, uAtomicNNUE, uAtomicSearch;
+
+const
+  AtomicMoveTableSize = 16384;
+  AtomicCaptureVictimWeightDefault = 0;
+  AtomicCaptureVictimWeightMin = -200;
+  AtomicCaptureVictimWeightMax = 200;
+  AtomicQuietHistoryLimit = 8192;
+
+type
+  TAtomicMoveEntry = record
+    Key: Int64;
+    Move: integer;
+    HistoryHash: QWord;
+    Network: PAtomicNetwork;
+    Score, Depth, Rule50: integer;
+    Bound: byte; // 0 empty, 1 exact, 2 lower, 3 upper
+    Quiescence, LMR, QuietHistory, KillerMoves: boolean;
+  end;
+  TAtomicMoveTable = record
+    Entries: array of TAtomicMoveEntry;
+    Mask: SizeUInt;
+  end;
+  PAtomicMoveTable = ^TAtomicMoveTable;
+  TAtomicLMRStats = record
+    Reduced, Researched, ChecksExcluded: Int64;
+  end;
+  PAtomicLMRStats = ^TAtomicLMRStats;
+  TAtomicQuietHistory = array[-King..King, 0..63] of SmallInt;
+  PAtomicQuietHistory = ^TAtomicQuietHistory;
+  TAtomicKillerMoves = array[0..AtomicSearchMaxPly, 0..1] of integer;
+  PAtomicKillerMoves = ^TAtomicKillerMoves;
+
+function AtomicTTEntriesForBudget(bytes: QWord): SizeUInt;
+function AtomicTTCreateBytes(bytes: QWord): PAtomicMoveTable;
+procedure AtomicTTClear(table: PAtomicMoveTable);
+procedure AtomicTTFree(var table: PAtomicMoveTable);
+
+function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int64;
+  const previousKeys: array of Int64; evaluator: TAtomicEvaluator; context: Pointer;
+  const net: PAtomicNetwork; stop: TAtomicSearchStop; stopContext: Pointer;
+  restrictRoot: boolean; const allowedMoves: array of integer;
+  useQuiescence, usePVS: boolean; moveTable: PAtomicMoveTable;
+  captureVictimWeight: integer = AtomicCaptureVictimWeightDefault;
+  rootAlpha: integer = -AtomicMateScore - 1; useLMR: boolean = false;
+  lmrStats: PAtomicLMRStats = nil; useQuietHistory: boolean = false;
+  quietHistory: PAtomicQuietHistory = nil; useKillerMoves: boolean = false;
+  killerMoves: PAtomicKillerMoves = nil): TAtomicSearchResult;
+
+implementation
+
+uses uAtomicBoard, uAtomicSee, uBitBoards;
+
+function AtomicTTEntriesForBudget(bytes: QWord): SizeUInt;
+var limit: QWord;
+begin
+  limit := bytes div SizeOf(TAtomicMoveEntry);
+  Result := 0;
+  if limit = 0 then Exit;
+  Result := 1;
+  while (QWord(Result) <= limit div 2) and (Result <= High(SizeUInt) div 2) do
+    Result := Result * 2;
+end;
+
+function AtomicTTCreateBytes(bytes: QWord): PAtomicMoveTable;
+var count: SizeUInt;
+begin
+  Result := nil;
+  count := AtomicTTEntriesForBudget(bytes);
+  if count = 0 then Exit;
+  New(Result);
+  try
+    SetLength(Result^.Entries, count);
+    Result^.Mask := count - 1;
+  except
+    Dispose(Result);
+    Result := nil;
+    raise;
+  end;
+end;
+
+procedure AtomicTTClear(table: PAtomicMoveTable);
+begin
+  if (table <> nil) and (Length(table^.Entries) > 0) then
+    FillChar(table^.Entries[0], Length(table^.Entries) * SizeOf(TAtomicMoveEntry), 0);
+end;
+
+procedure AtomicTTFree(var table: PAtomicMoveTable);
+begin
+  if table <> nil then Dispose(table);
+  table := nil;
+end;
+
+type
+  TAdvancedState = record
+    Nodes, NodeLimit: Int64;
+    Aborted: boolean;
+    History: array[0..AtomicSearchMaxHistory - 1] of Int64;
+    HistoryLength: integer;
+    HistoryHash: QWord;
+    Evaluator: TAtomicEvaluator;
+    Context: Pointer;
+    Stop: TAtomicSearchStop;
+    StopContext: Pointer;
+    Net: PAtomicNetwork;
+    Accumulators: array[0..AtomicSearchMaxPly] of TAtomicAccumulator;
+    UseQuiescence, UsePVS, UseLMR, UseQuietHistory, UseKillerMoves: boolean;
+    LMRStats: PAtomicLMRStats;
+    MoveTable: PAtomicMoveTable;
+    LocalQuietHistory: TAtomicQuietHistory;
+    QuietHistory: PAtomicQuietHistory;
+    LocalKillerMoves: TAtomicKillerMoves;
+    KillerMoves: PAtomicKillerMoves;
+    CaptureVictimWeight: integer;
+  end;
+
+function ScoreOutcome(outcome: TAtomicOutcome; ply: integer): integer;
+begin
+  case outcome of
+    aoWin: Result := AtomicMateScore - ply;
+    aoLoss, aoCheckmate: Result := -AtomicMateScore + ply;
+  else Result := 0;
+  end;
+end;
+
+function TableMove(const board: TBoard; table: PAtomicMoveTable): integer;
+var index: SizeUInt;
+begin
+  Result := 0;
+  if table = nil then Exit;
+  index := SizeUInt(QWord(board.Key) and table^.Mask);
+  if table^.Entries[index].Key = board.Key then Result := table^.Entries[index].Move;
+end;
+
+procedure StoreTableMove(const board: TBoard; move: integer; table: PAtomicMoveTable);
+var index: SizeUInt;
+begin
+  if (table = nil) or (move = 0) then Exit;
+  index := SizeUInt(QWord(board.Key) and table^.Mask);
+  if table^.Entries[index].Key <> board.Key then table^.Entries[index].Bound := 0;
+  table^.Entries[index].Key := board.Key;
+  table^.Entries[index].Move := move;
+end;
+
+function NextHistoryHash(hash: QWord; key: Int64): QWord; inline;
+begin
+  Result := ((hash shl 11) or (hash shr 53)) xor QWord(key) xor QWord($9E3779B97F4A7C15);
+end;
+
+function ToTableScore(score, ply: integer): integer;
+begin
+  if score >= AtomicMateScore - AtomicSearchMaxPly then Result := score + ply
+  else if score <= -AtomicMateScore + AtomicSearchMaxPly then Result := score - ply
+  else Result := score;
+end;
+
+function FromTableScore(score, ply: integer): integer;
+begin
+  if score >= AtomicMateScore - AtomicSearchMaxPly then Result := score - ply
+  else if score <= -AtomicMateScore + AtomicSearchMaxPly then Result := score + ply
+  else Result := score;
+end;
+
+function ProbeScore(const board: TBoard; depth, ply, alpha, beta: integer;
+  const state: TAdvancedState; out score: integer): boolean;
+var index: SizeUInt; entry: ^TAtomicMoveEntry;
+begin
+  Result := false;
+  // User callbacks may be stateful. Only cache the immutable network evaluator.
+  if (state.MoveTable = nil) or (state.Net = nil) or (depth <= 0) then Exit;
+  index := SizeUInt(QWord(board.Key) and state.MoveTable^.Mask);
+  entry := @state.MoveTable^.Entries[index];
+  if (entry^.Bound = 0) or (entry^.Key <> board.Key) or
+     (entry^.HistoryHash <> state.HistoryHash) or (entry^.Rule50 <> board.Rule50) or
+     (entry^.Network <> state.Net) or (entry^.Quiescence <> state.UseQuiescence) or
+     (entry^.LMR <> state.UseLMR) or
+     (entry^.QuietHistory <> state.UseQuietHistory) or
+     (entry^.KillerMoves <> state.UseKillerMoves) or
+     (entry^.Depth <> depth) then Exit;
+  score := FromTableScore(entry^.Score, ply);
+  Result := (entry^.Bound = 1) or ((entry^.Bound = 2) and (score >= beta)) or
+    ((entry^.Bound = 3) and (score <= alpha));
+end;
+
+procedure StoreScore(const board: TBoard; depth, ply, alpha, beta, score: integer;
+  const state: TAdvancedState);
+var index: SizeUInt; entry: ^TAtomicMoveEntry;
+begin
+  if (state.MoveTable = nil) or (state.Net = nil) or (depth <= 0) then Exit;
+  index := SizeUInt(QWord(board.Key) and state.MoveTable^.Mask);
+  entry := @state.MoveTable^.Entries[index];
+  if entry^.Key <> board.Key then begin entry^.Key := board.Key; entry^.Move := 0; end;
+  entry^.HistoryHash := state.HistoryHash;
+  entry^.Network := state.Net;
+  entry^.Score := ToTableScore(score, ply);
+  entry^.Depth := depth;
+  entry^.Rule50 := board.Rule50;
+  entry^.Quiescence := state.UseQuiescence;
+  entry^.LMR := state.UseLMR;
+  entry^.QuietHistory := state.UseQuietHistory;
+  entry^.KillerMoves := state.UseKillerMoves;
+  if score <= alpha then entry^.Bound := 3
+  else if score >= beta then entry^.Bound := 2
+  else entry^.Bound := 1;
+end;
+
+procedure OrderMoves(var board: TBoard; var moves: TMoveList; count: integer;
+  hashMove, captureVictimWeight, ply: integer; history: PAtomicQuietHistory;
+  killers: PAtomicKillerMoves);
+const victimValues: array[Pawn..Queen] of integer = (100, 300, 300, 500, 900);
+var i, j, victim, dest: integer; candidate: TMove;
+begin
+  for i := 0 to count - 1 do
+    if moves[i].move = hashMove then
+      moves[i].value := 1000000
+    else if (moves[i].move and CaptureFlag) <> 0 then
+    begin
+      dest := (moves[i].move shr 6) and 63;
+      victim := TypOfPiese[board.Pos[dest]];
+      if victim = Empty then victim := Pawn; // en passant
+      moves[i].value := 10000 + AtomicStaticExchange(moves[i].move, board);
+      if (victim >= Pawn) and (victim <= Queen) then
+        Inc(moves[i].value, victimValues[victim] * captureVictimWeight div 100);
+    end
+    else if (moves[i].move and PromoteFlag) <> 0 then
+      moves[i].value := 9000 + AtomicStaticExchange(moves[i].move, board)
+    else if (killers <> nil) and (moves[i].move = killers^[ply, 0]) then
+      moves[i].value := 8500
+    else if (killers <> nil) and (moves[i].move = killers^[ply, 1]) then
+      moves[i].value := 8400
+    else if history <> nil then
+      moves[i].value := history^[board.Pos[moves[i].move and 63], (moves[i].move shr 6) and 63]
+    else moves[i].value := 0;
+  // SEE is an ordering heuristic only: it is not used for pruning.
+  for i := 1 to count - 1 do
+  begin
+    candidate := moves[i];
+    j := i;
+    while (j > 0) and (moves[j - 1].value < candidate.value) do
+    begin
+      moves[j] := moves[j - 1];
+      Dec(j);
+    end;
+    moves[j] := candidate;
+  end;
+end;
+
+procedure UpdateQuietHistory(var history: TAtomicQuietHistory; const board: TBoard;
+  move, bonus: integer);
+var piece, dest, value: integer;
+begin
+  piece := board.Pos[move and 63];
+  dest := (move shr 6) and 63;
+  value := history[piece, dest];
+  // Bounded gravity update: recent cutoffs matter without unbounded growth.
+  value := value + bonus - value * Abs(bonus) div AtomicQuietHistoryLimit;
+  history[piece, dest] := value;
+end;
+
+function StaticScore(var board: TBoard; ply: integer; var state: TAdvancedState): integer;
+begin
+  if state.Net <> nil then
+    Result := AtomicNNEvaluate(state.Net^, board, state.Accumulators[ply])
+  else Result := state.Evaluator(board, state.Context);
+  if Result > AtomicMateScore - AtomicSearchMaxPly - 1 then
+    Result := AtomicMateScore - AtomicSearchMaxPly - 1;
+  if Result < -AtomicMateScore + AtomicSearchMaxPly + 1 then
+    Result := -AtomicMateScore + AtomicSearchMaxPly + 1;
+end;
+
+function Search(var board: TBoard; depth, ply, alpha, beta: integer;
+  var state: TAdvancedState): integer;
+var outcome: TAtomicOutcome; moves: TMoveList; count, i, j, move, value, searched, bestMove, originalAlpha, bonus: integer;
+    inCheck, quiescence, reduceMove: boolean; undo: TAtomicUndo; previousHistoryHash: QWord;
+begin
+  if ((state.NodeLimit > 0) and (state.Nodes >= state.NodeLimit)) or
+     (Assigned(state.Stop) and state.Stop(state.StopContext)) then
+  begin
+    state.Aborted := true;
+    Exit(0);
+  end;
+  Inc(state.Nodes);
+  outcome := AtomicOutcomeWithLegalMoves(board, true, Slice(state.History, state.HistoryLength), moves, count);
+  if outcome <> aoOngoing then Exit(ScoreOutcome(outcome, ply));
+  if ply >= AtomicSearchMaxPly then
+  begin
+    // At the hard stack limit an unresolved check cannot use stand pat.
+    if state.UseQuiescence and AtomicInCheck(board.SideToMove, board) then Exit(0);
+    Exit(StaticScore(board, ply, state));
+  end;
+  if (depth <= 0) and not state.UseQuiescence then
+    Exit(StaticScore(board, ply, state));
+
+  if ProbeScore(board, depth, ply, alpha, beta, state, value) then Exit(value);
+  originalAlpha := alpha;
+
+  quiescence := depth <= 0;
+  inCheck := AtomicInCheck(board.SideToMove, board);
+  Result := -AtomicMateScore - 1;
+  if quiescence and not inCheck then
+  begin
+    Result := StaticScore(board, ply, state);
+    if Result >= beta then Exit;
+    if Result > alpha then alpha := Result;
+  end;
+
+  OrderMoves(board, moves, count, TableMove(board, state.MoveTable), state.CaptureVictimWeight,
+    ply, state.QuietHistory, state.KillerMoves);
+  state.History[state.HistoryLength] := AtomicRepetitionKey(board);
+  previousHistoryHash := state.HistoryHash;
+  state.HistoryHash := NextHistoryHash(state.HistoryHash, state.History[state.HistoryLength]);
+  Inc(state.HistoryLength);
+  searched := 0;
+  bestMove := 0;
+  for i := 0 to count - 1 do
+  begin
+    move := moves[i].move;
+    // In check every legal evasion is searched; otherwise quiescence includes
+    // all captures and promotions, including negative immediate-gain captures.
+    if quiescence and not inCheck and ((move and CapPromoFlag) = 0) then Continue;
+    AtomicMakeMove(move, board, undo);
+    if state.Net <> nil then
+      AtomicNNUpdateDeltas(state.Net^, undo, state.Accumulators[ply], state.Accumulators[ply + 1]);
+    // Restrict LMR to later quiet moves at non-PV nodes, away from mate scores.
+    // A checking move is tactical in Atomic even when it does not capture.
+    reduceMove := state.UseLMR and state.UsePVS and not inCheck and
+      (depth >= 3) and (searched >= 3) and ((move and CapPromoFlag) = 0) and
+      (beta = alpha + 1) and (alpha > -AtomicMateScore + AtomicSearchMaxPly) and
+      (beta < AtomicMateScore - AtomicSearchMaxPly);
+    if reduceMove and AtomicInCheck(board.SideToMove, board) then
+    begin
+      reduceMove := false;
+      if state.LMRStats <> nil then Inc(state.LMRStats^.ChecksExcluded);
+    end;
+    if state.UsePVS and not quiescence and (searched > 0) then
+    begin
+      if reduceMove then
+      begin
+        if state.LMRStats <> nil then Inc(state.LMRStats^.Reduced);
+        value := -Search(board, depth - 2, ply + 1, -alpha - 1, -alpha, state);
+        if not state.Aborted and (value > alpha) then
+        begin
+          if state.LMRStats <> nil then Inc(state.LMRStats^.Researched);
+          value := -Search(board, depth - 1, ply + 1, -alpha - 1, -alpha, state);
+        end;
+      end
+      else value := -Search(board, depth - 1, ply + 1, -alpha - 1, -alpha, state);
+      if not state.Aborted and (value > alpha) and (value < beta) then
+        value := -Search(board, depth - 1, ply + 1, -beta, -alpha, state);
+    end
+    else value := -Search(board, depth - 1, ply + 1, -beta, -alpha, state);
+    AtomicUnmakeMove(board, undo);
+    if state.Aborted then Break;
+    Inc(searched);
+    if value > Result then begin Result := value; bestMove := move; end;
+    if value > alpha then alpha := value;
+    if alpha >= beta then
+    begin
+      if (state.KillerMoves <> nil) and not quiescence and ((move and CapPromoFlag) = 0) and
+         (state.KillerMoves^[ply, 0] <> move) then
+      begin
+        state.KillerMoves^[ply, 1] := state.KillerMoves^[ply, 0];
+        state.KillerMoves^[ply, 0] := move;
+      end;
+      if (state.QuietHistory <> nil) and not quiescence and ((move and CapPromoFlag) = 0) then
+      begin
+        bonus := depth * depth * 16;
+        if bonus > 1024 then bonus := 1024;
+        UpdateQuietHistory(state.QuietHistory^, board, move, bonus);
+        for j := 0 to i - 1 do
+          if (moves[j].move and CapPromoFlag) = 0 then
+            UpdateQuietHistory(state.QuietHistory^, board, moves[j].move, -bonus);
+      end;
+      Break;
+    end;
+  end;
+  Dec(state.HistoryLength);
+  state.HistoryHash := previousHistoryHash;
+  if not state.Aborted then
+  begin
+    StoreTableMove(board, bestMove, state.MoveTable);
+    StoreScore(board, depth, ply, originalAlpha, beta, Result, state);
+  end;
+end;
+
+function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int64;
+  const previousKeys: array of Int64; evaluator: TAtomicEvaluator; context: Pointer;
+  const net: PAtomicNetwork; stop: TAtomicSearchStop; stopContext: Pointer;
+  restrictRoot: boolean; const allowedMoves: array of integer;
+  useQuiescence, usePVS: boolean; moveTable: PAtomicMoveTable;
+  captureVictimWeight, rootAlpha: integer; useLMR: boolean;
+  lmrStats: PAtomicLMRStats; useQuietHistory: boolean;
+  quietHistory: PAtomicQuietHistory; useKillerMoves: boolean;
+  killerMoves: PAtomicKillerMoves): TAtomicSearchResult;
+var state: TAdvancedState; outcome: TAtomicOutcome; moves: TMoveList;
+    count, i, j, kept, value, alpha, searched: integer; undo: TAtomicUndo; allowed: boolean;
+begin
+  FillChar(Result, SizeOf(Result), 0);
+  FillChar(state, SizeOf(state), 0);
+  if lmrStats <> nil then FillChar(lmrStats^, SizeOf(lmrStats^), 0);
+  if (depth < 1) or (depth > AtomicSearchMaxPly) or
+     (Length(previousKeys) + AtomicSearchMaxPly + 1 > AtomicSearchMaxHistory) or
+     ((net = nil) and not Assigned(evaluator)) then Exit;
+  state.NodeLimit := nodeLimit;
+  state.Evaluator := evaluator;
+  state.Context := context;
+  state.Net := net;
+  state.Stop := stop;
+  state.StopContext := stopContext;
+  state.UseQuiescence := useQuiescence;
+  state.UsePVS := usePVS;
+  state.UseLMR := useLMR and usePVS;
+  state.UseQuietHistory := useQuietHistory;
+  if useQuietHistory then
+  begin
+    if quietHistory <> nil then state.QuietHistory := quietHistory
+    else state.QuietHistory := @state.LocalQuietHistory;
+  end;
+  state.UseKillerMoves := useKillerMoves;
+  if useKillerMoves then
+  begin
+    if killerMoves <> nil then state.KillerMoves := killerMoves
+    else state.KillerMoves := @state.LocalKillerMoves;
+  end;
+  state.LMRStats := lmrStats;
+  state.MoveTable := moveTable;
+  if captureVictimWeight < AtomicCaptureVictimWeightMin then captureVictimWeight := AtomicCaptureVictimWeightMin;
+  if captureVictimWeight > AtomicCaptureVictimWeightMax then captureVictimWeight := AtomicCaptureVictimWeightMax;
+  state.CaptureVictimWeight := captureVictimWeight;
+  state.HistoryLength := Length(previousKeys);
+  state.HistoryHash := QWord($CBF29CE484222325);
+  for i := 0 to High(previousKeys) do
+  begin
+    state.History[i] := previousKeys[i];
+    state.HistoryHash := NextHistoryHash(state.HistoryHash, previousKeys[i]);
+  end;
+  outcome := AtomicOutcomeWithLegalMoves(board, true, previousKeys, moves, count);
+  Result.Outcome := outcome;
+  if outcome <> aoOngoing then
+  begin
+    Result.Score := ScoreOutcome(outcome, 0);
+    Result.Complete := true;
+    Exit;
+  end;
+  if restrictRoot then
+  begin
+    kept := 0;
+    for i := 0 to count - 1 do
+    begin
+      allowed := false;
+      for j := 0 to High(allowedMoves) do
+        if moves[i].move = allowedMoves[j] then begin allowed := true; Break; end;
+      if allowed then begin moves[kept] := moves[i]; Inc(kept); end;
+    end;
+    count := kept;
+    if count = 0 then begin Result.Complete := true; Exit; end;
+  end;
+  OrderMoves(board, moves, count, TableMove(board, state.MoveTable), state.CaptureVictimWeight,
+    0, state.QuietHistory, state.KillerMoves);
+  if net <> nil then AtomicNNRefresh(net^, board, state.Accumulators[0]);
+  Result.Move := moves[0].move;
+  Result.Score := -AtomicMateScore - 1;
+  state.History[state.HistoryLength] := AtomicRepetitionKey(board);
+  state.HistoryHash := NextHistoryHash(state.HistoryHash, state.History[state.HistoryLength]);
+  Inc(state.HistoryLength);
+  // With a supplied lower bound, a fail-low result is an upper bound only.
+  // Any score strictly above rootAlpha is exact and can improve the root.
+  if rootAlpha < -AtomicMateScore - 1 then rootAlpha := -AtomicMateScore - 1;
+  if rootAlpha > AtomicMateScore then rootAlpha := AtomicMateScore;
+  alpha := rootAlpha;
+  searched := 0;
+  for i := 0 to count - 1 do
+  begin
+    AtomicMakeMove(moves[i].move, board, undo);
+    if net <> nil then
+      AtomicNNUpdateDeltas(net^, undo, state.Accumulators[0], state.Accumulators[1]);
+    if usePVS and (searched > 0) then
+    begin
+      value := -Search(board, depth - 1, 1, -alpha - 1, -alpha, state);
+      if not state.Aborted and (value > alpha) then
+        value := -Search(board, depth - 1, 1, -AtomicMateScore - 1, -alpha, state);
+    end
+    else value := -Search(board, depth - 1, 1, -AtomicMateScore - 1, -alpha, state);
+    AtomicUnmakeMove(board, undo);
+    if state.Aborted then Break;
+    Inc(searched);
+    if value > Result.Score then begin Result.Move := moves[i].move; Result.Score := value; end;
+    if value > alpha then alpha := value;
+  end;
+  Result.Nodes := state.Nodes;
+  Result.Complete := not state.Aborted;
+  if Result.Score = -AtomicMateScore - 1 then Result.Score := 0;
+  if Result.Complete then StoreTableMove(board, Result.Move, state.MoveTable);
+end;
+
+end.
