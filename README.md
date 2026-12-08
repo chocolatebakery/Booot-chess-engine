@@ -5,6 +5,8 @@ Multiplatform UCI chess engine written in Pascal by Alex Morozov.
 This fork also contains Booot-Atomic, an Atomic chess engine with its own
 entry point in `booot_atomic.dpr`.
 
+*To my younger self, who never stopped dreaming about this project. Better late than never.*
+
 ## Build
 
 *Booot* can be compiled either with Delphi or with Free Pascal.
