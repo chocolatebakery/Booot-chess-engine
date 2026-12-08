@@ -89,6 +89,19 @@ begin
   end;
 end;
 
+function FirstAllowedRootMove(const moves: TMoveList; count: integer;
+  restrictRoot: boolean; const allowedMoves: TMoves): integer;
+var i, j: integer;
+begin
+  for i := 0 to count - 1 do
+  begin
+    if not restrictRoot then Exit(moves[i].move);
+    for j := 0 to High(allowedMoves) do
+      if moves[i].move = allowedMoves[j] then Exit(moves[i].move);
+  end;
+  Result := 0;
+end;
+
 function ShouldStopSearch(context: Pointer): boolean;
 begin
   Result := TSearchWorker(context).ShouldStop;
@@ -226,7 +239,11 @@ begin
       aoLoss, aoCheckmate: s := 'mate 0';
     else s := 'cp 0'; end;
     SendLine('info depth 1 score ' + s + ' nodes 0');
-    SendLine('bestmove 0000');
+    // A GUI may use different draw-adjudication rules. UCI still needs a
+    // legal move when one exists, even though our search scores this as draw.
+    bestMove := FirstAllowedRootMove(rootMoves, count, FRestrictRoot, FAllowedMoves);
+    if bestMove = 0 then SendLine('bestmove 0000')
+    else SendLine('bestmove ' + StringMove(bestMove));
     Exit;
   end;
   if FRestrictRoot then
@@ -383,6 +400,7 @@ procedure TSearchWorker.Execute;
 var depth, bestMove, remaining, matePly: integer; totalNodes: Int64;
     resultAtDepth: TAtomicSearchResult; s: string; continuationPtr: PAtomicContinuationHistory;
     fallbackMoves: TMoveList; count, i, j: integer; permitted: boolean;
+    outcome: TAtomicOutcome;
 begin
   FStarted.SetEvent;
   continuationPtr := nil;
@@ -463,6 +481,12 @@ begin
       resultAtDepth := AtomicNNSearchRestricted(FBoard, 1, 1, FKeys,
         FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves);
     bestMove := resultAtDepth.Move;
+  end;
+  if bestMove = 0 then
+  begin
+    outcome := AtomicOutcomeWithLegalMoves(FBoard, true, FKeys, fallbackMoves, count);
+    if outcome in [aoInsufficientMaterial, aoFiftyMove, aoSeventyFiveMove, aoRepetition] then
+      bestMove := FirstAllowedRootMove(fallbackMoves, count, FRestrictRoot, FAllowedMoves);
   end;
   if bestMove = 0 then SendLine('bestmove 0000')
   else SendLine('bestmove ' + StringMove(bestMove));
