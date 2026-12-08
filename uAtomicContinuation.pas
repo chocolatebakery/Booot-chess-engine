@@ -28,6 +28,10 @@ function AtomicContinuationScore(const history: TAtomicContinuationHistory;
   const contexts: TAtomicMoveContexts; ply, piece, dest: integer; inCheck: boolean): integer;
 procedure AtomicContinuationUpdate(var history: TAtomicContinuationHistory;
   const contexts: TAtomicMoveContexts; ply, piece, dest, bonus: integer);
+procedure AtomicBoootUpdateContinuations(var history: TAtomicContinuationHistory;
+  const contexts: TAtomicMoveContexts; ply: integer; const board: TBoard;
+  bestMove, depth, margin: integer; const oldQuiet: TMoveList; quietCount: integer;
+  useBoootBonus: boolean);
 
 implementation
 
@@ -100,6 +104,33 @@ begin
     if value > High(SmallInt) then value := High(SmallInt);
     if value < Low(SmallInt) then value := Low(SmallInt);
     history.Cells[index] := value;
+  end;
+end;
+
+procedure AtomicBoootUpdateContinuations(var history: TAtomicContinuationHistory;
+  const contexts: TAtomicMoveContexts; ply: integer; const board: TBoard;
+  bestMove, depth, margin: integer; const oldQuiet: TMoveList; quietCount: integer;
+  useBoootBonus: boolean);
+var bonus, bonusDepth, j, move: integer;
+begin
+  if (bestMove = 0) or ((bestMove and CapPromoFlag) <> 0) then Exit;
+  bonusDepth := depth;
+  if margin >= 80 then Inc(bonusDepth); // uSort.DepthMargin
+  if useBoootBonus then bonus := AtomicBoootContinuationBonus(bonusDepth)
+  else
+  begin
+    bonus := bonusDepth * bonusDepth * 16;
+    if bonus > 1024 then bonus := 1024;
+  end;
+  if (quietCount > 1) or (depth > 4) then
+    AtomicContinuationUpdate(history, contexts, ply,
+      board.Pos[bestMove and 63], (bestMove shr 6) and 63, bonus);
+  for j := 0 to quietCount - 1 do
+  begin
+    move := oldQuiet[j].move;
+    if move <> bestMove then
+      AtomicContinuationUpdate(history, contexts, ply,
+        board.Pos[move and 63], (move shr 6) and 63, -bonus);
   end;
 end;
 
