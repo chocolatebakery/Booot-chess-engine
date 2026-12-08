@@ -6,7 +6,7 @@ unit uAtomicSearchAdvanced;
 // The simpler uAtomicSearch remains available as a differential reference.
 interface
 
-uses uBoard, uAtomicOutcome, uAtomicNNUE, uAtomicSearch;
+uses uBoard, uAtomicOutcome, uAtomicNNUE, uAtomicSearch, uAtomicContinuation;
 
 const
   AtomicMoveTableSize = 16384;
@@ -23,7 +23,7 @@ type
     Network: PAtomicNetwork;
     Score, Depth, Rule50: integer;
     Bound: byte; // 0 empty, 1 exact, 2 lower, 3 upper
-    Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering: boolean;
+    Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory: boolean;
   end;
   TAtomicMoveTable = record
     Entries: array of TAtomicMoveEntry;
@@ -47,7 +47,8 @@ procedure AtomicTTFree(var table: PAtomicMoveTable);
 // Reorder an existing list of legal Atomic moves; never generate or discard moves.
 procedure AtomicPhasedOrderMoves(var board: TBoard; var moves: TMoveList; count: integer;
   hashMove, captureVictimWeight, ply: integer; history: PAtomicQuietHistory;
-  killers: PAtomicKillerMoves; inCheck: boolean);
+  killers: PAtomicKillerMoves; inCheck: boolean;
+  continuation: PAtomicContinuationHistory = nil; contexts: PAtomicMoveContexts = nil);
 
 function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int64;
   const previousKeys: array of Int64; evaluator: TAtomicEvaluator; context: Pointer;
@@ -58,7 +59,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   rootAlpha: integer = -AtomicMateScore - 1; useLMR: boolean = false;
   lmrStats: PAtomicLMRStats = nil; useQuietHistory: boolean = false;
   quietHistory: PAtomicQuietHistory = nil; useKillerMoves: boolean = false;
-  killerMoves: PAtomicKillerMoves = nil; useBoootOrdering: boolean = false): TAtomicSearchResult;
+  killerMoves: PAtomicKillerMoves = nil; useBoootOrdering: boolean = false;
+  continuation: PAtomicContinuationHistory = nil): TAtomicSearchResult;
 
 implementation
 
@@ -125,6 +127,8 @@ type
     LocalKillerMoves: TAtomicKillerMoves;
     KillerMoves: PAtomicKillerMoves;
     CaptureVictimWeight: integer;
+    Continuation: PAtomicContinuationHistory;
+    Contexts: TAtomicMoveContexts;
   end;
 
 function ScoreOutcome(outcome: TAtomicOutcome; ply: integer): integer;
@@ -190,6 +194,7 @@ begin
      (entry^.QuietHistory <> state.UseQuietHistory) or
      (entry^.KillerMoves <> state.UseKillerMoves) or
      (entry^.BoootOrdering <> state.UseBoootOrdering) or
+     (entry^.ContinuationHistory <> (state.Continuation <> nil)) or
      (entry^.Depth <> depth) then Exit;
   score := FromTableScore(entry^.Score, ply);
   Result := (entry^.Bound = 1) or ((entry^.Bound = 2) and (score >= beta)) or
@@ -214,6 +219,7 @@ begin
   entry^.QuietHistory := state.UseQuietHistory;
   entry^.KillerMoves := state.UseKillerMoves;
   entry^.BoootOrdering := state.UseBoootOrdering;
+  entry^.ContinuationHistory := state.Continuation <> nil;
   if score <= alpha then entry^.Bound := 3
   else if score >= beta then entry^.Bound := 2
   else entry^.Bound := 1;
@@ -221,7 +227,8 @@ end;
 
 procedure OrderMoves(var board: TBoard; var moves: TMoveList; count: integer;
   hashMove, captureVictimWeight, ply: integer; history: PAtomicQuietHistory;
-  killers: PAtomicKillerMoves);
+  killers: PAtomicKillerMoves; continuation: PAtomicContinuationHistory;
+  contexts: PAtomicMoveContexts; inCheck: boolean);
 const victimValues: array[Pawn..Queen] of integer = (100, 300, 300, 500, 900);
 var i, j, victim, dest: integer; candidate: TMove;
 begin
@@ -246,6 +253,16 @@ begin
     else if history <> nil then
       moves[i].value := history^[board.Pos[moves[i].move and 63], (moves[i].move shr 6) and 63]
     else moves[i].value := 0;
+  if (continuation <> nil) and (contexts <> nil) then
+    for i := 0 to count - 1 do
+      if (moves[i].move <> hashMove) and ((moves[i].move and CapPromoFlag) = 0) and
+         ((killers = nil) or ((moves[i].move <> killers^[ply, 0]) and (moves[i].move <> killers^[ply, 1]))) then
+      begin
+        Inc(moves[i].value, AtomicContinuationScore(continuation^, contexts^, ply,
+          board.Pos[moves[i].move and 63], (moves[i].move shr 6) and 63, inCheck));
+        if moves[i].value > AtomicQuietHistoryLimit then moves[i].value := AtomicQuietHistoryLimit;
+        if moves[i].value < -AtomicQuietHistoryLimit then moves[i].value := -AtomicQuietHistoryLimit;
+      end;
   // SEE is an ordering heuristic only: it is not used for pruning.
   for i := 1 to count - 1 do
   begin
@@ -262,15 +279,16 @@ end;
 
 procedure AtomicPhasedOrderMoves(var board: TBoard; var moves: TMoveList; count: integer;
   hashMove, captureVictimWeight, ply: integer; history: PAtomicQuietHistory;
-  killers: PAtomicKillerMoves; inCheck: boolean);
+  killers: PAtomicKillerMoves; inCheck: boolean;
+  continuation: PAtomicContinuationHistory; contexts: PAtomicMoveContexts);
 const
   VictimValues: array[Pawn..Queen] of integer = (100, 300, 300, 500, 900);
-  HashPhase = 1000000;
-  GoodPhase = 400000;
-  Killer1Phase = 300000;
-  Killer2Phase = 290000;
-  QuietPhase = 200000;
-  BadPhase = 100000;
+  HashPhase = 9000000;
+  GoodPhase = 7000000;
+  Killer1Phase = 6000000;
+  Killer2Phase = 5000000;
+  QuietPhase = 3000000;
+  BadPhase = 1000000;
 var i, j, move, victim, dest, captureScore, gain: integer; candidate: TMove;
     isCapture, isPromotion: boolean;
 begin
@@ -313,6 +331,13 @@ begin
       moves[i].value := QuietPhase + history^[board.Pos[move and 63], (move shr 6) and 63]
     else moves[i].value := QuietPhase;
   end;
+  if (continuation <> nil) and (contexts <> nil) then
+    for i := 0 to count - 1 do
+      if (moves[i].move <> hashMove) and ((moves[i].move and CapPromoFlag) = 0) and
+         (inCheck or (killers = nil) or ((moves[i].move <> killers^[ply, 0]) and
+          (moves[i].move <> killers^[ply, 1]))) then
+        Inc(moves[i].value, AtomicContinuationScore(continuation^, contexts^, ply,
+          board.Pos[moves[i].move and 63], (moves[i].move shr 6) and 63, inCheck));
   // Stable insertion sort: ties retain the original legal move order.
   for i := 1 to count - 1 do
   begin
@@ -388,10 +413,11 @@ begin
 
   if state.UseBoootOrdering then
     AtomicPhasedOrderMoves(board, moves, count, TableMove(board, state.MoveTable),
-      state.CaptureVictimWeight, ply, state.QuietHistory, state.KillerMoves, inCheck)
+      state.CaptureVictimWeight, ply, state.QuietHistory, state.KillerMoves, inCheck,
+      state.Continuation, @state.Contexts)
   else
     OrderMoves(board, moves, count, TableMove(board, state.MoveTable), state.CaptureVictimWeight,
-      ply, state.QuietHistory, state.KillerMoves);
+      ply, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts, inCheck);
   state.History[state.HistoryLength] := AtomicRepetitionKey(board);
   previousHistoryHash := state.HistoryHash;
   state.HistoryHash := NextHistoryHash(state.HistoryHash, state.History[state.HistoryLength]);
@@ -404,6 +430,8 @@ begin
     // In check every legal evasion is searched; otherwise quiescence includes
     // all captures and promotions, including negative immediate-gain captures.
     if quiescence and not inCheck and ((move and CapPromoFlag) = 0) then Continue;
+    if state.Continuation <> nil then
+      AtomicRecordMoveContext(state.Contexts[ply], board, move, inCheck);
     AtomicMakeMove(move, board, undo);
     if state.Net <> nil then
       AtomicNNUpdateDeltas(state.Net^, undo, state.Accumulators[ply], state.Accumulators[ply + 1]);
@@ -457,6 +485,17 @@ begin
           if (moves[j].move and CapPromoFlag) = 0 then
             UpdateQuietHistory(state.QuietHistory^, board, moves[j].move, -bonus);
       end;
+      if (state.Continuation <> nil) and not quiescence and ((move and CapPromoFlag) = 0) then
+      begin
+        bonus := depth * depth * 16;
+        if bonus > 1024 then bonus := 1024;
+        AtomicContinuationUpdate(state.Continuation^, state.Contexts, ply,
+          board.Pos[move and 63], (move shr 6) and 63, bonus);
+        for j := 0 to i - 1 do
+          if (moves[j].move and CapPromoFlag) = 0 then
+            AtomicContinuationUpdate(state.Continuation^, state.Contexts, ply,
+              board.Pos[moves[j].move and 63], (moves[j].move shr 6) and 63, -bonus);
+      end;
       Break;
     end;
   end;
@@ -477,7 +516,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   captureVictimWeight, rootAlpha: integer; useLMR: boolean;
   lmrStats: PAtomicLMRStats; useQuietHistory: boolean;
   quietHistory: PAtomicQuietHistory; useKillerMoves: boolean;
-  killerMoves: PAtomicKillerMoves; useBoootOrdering: boolean): TAtomicSearchResult;
+  killerMoves: PAtomicKillerMoves; useBoootOrdering: boolean;
+  continuation: PAtomicContinuationHistory): TAtomicSearchResult;
 var state: TAdvancedState; outcome: TAtomicOutcome; moves: TMoveList;
     count, i, j, kept, value, alpha, searched: integer; undo: TAtomicUndo; allowed: boolean;
 begin
@@ -497,6 +537,7 @@ begin
   state.UsePVS := usePVS;
   state.UseLMR := useLMR and usePVS;
   state.UseBoootOrdering := useBoootOrdering;
+  state.Continuation := continuation;
   state.UseQuietHistory := useQuietHistory;
   if useQuietHistory then
   begin
@@ -545,10 +586,11 @@ begin
   if state.UseBoootOrdering then
     AtomicPhasedOrderMoves(board, moves, count, TableMove(board, state.MoveTable),
       state.CaptureVictimWeight, 0, state.QuietHistory, state.KillerMoves,
-      AtomicInCheck(board.SideToMove, board))
+      AtomicInCheck(board.SideToMove, board), state.Continuation, @state.Contexts)
   else
     OrderMoves(board, moves, count, TableMove(board, state.MoveTable), state.CaptureVictimWeight,
-      0, state.QuietHistory, state.KillerMoves);
+      0, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts,
+      AtomicInCheck(board.SideToMove, board));
   if net <> nil then AtomicNNRefresh(net^, board, state.Accumulators[0]);
   Result.Move := moves[0].move;
   Result.Score := -AtomicMateScore - 1;
@@ -563,6 +605,9 @@ begin
   searched := 0;
   for i := 0 to count - 1 do
   begin
+    if state.Continuation <> nil then
+      AtomicRecordMoveContext(state.Contexts[0], board, moves[i].move,
+        AtomicInCheck(board.SideToMove, board));
     AtomicMakeMove(moves[i].move, board, undo);
     if net <> nil then
       AtomicNNUpdateDeltas(net^, undo, state.Accumulators[0], state.Accumulators[1]);
