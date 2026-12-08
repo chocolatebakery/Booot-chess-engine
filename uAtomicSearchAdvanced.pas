@@ -23,7 +23,7 @@ type
     Network: PAtomicNetwork;
     Score, Depth, Rule50: integer;
     Bound: byte; // 0 empty, 1 exact, 2 lower, 3 upper
-    Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus: boolean;
+    Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty: boolean;
   end;
   TAtomicMoveTable = record
     Entries: array of TAtomicMoveEntry;
@@ -61,7 +61,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   quietHistory: PAtomicQuietHistory = nil; useKillerMoves: boolean = false;
   killerMoves: PAtomicKillerMoves = nil; useBoootOrdering: boolean = false;
   continuation: PAtomicContinuationHistory = nil;
-  useBoootContinuationBonus: boolean = false): TAtomicSearchResult;
+  useBoootContinuationBonus: boolean = false;
+  useContinuationCapturePenalty: boolean = false): TAtomicSearchResult;
 
 implementation
 
@@ -130,6 +131,7 @@ type
     CaptureVictimWeight: integer;
     Continuation: PAtomicContinuationHistory;
     UseBoootContinuationBonus: boolean;
+    UseContinuationCapturePenalty: boolean;
     Contexts: TAtomicMoveContexts;
   end;
 
@@ -198,6 +200,7 @@ begin
      (entry^.BoootOrdering <> state.UseBoootOrdering) or
      (entry^.ContinuationHistory <> (state.Continuation <> nil)) or
      (entry^.BoootContinuationBonus <> state.UseBoootContinuationBonus) or
+     (entry^.ContinuationCapturePenalty <> state.UseContinuationCapturePenalty) or
      (entry^.Depth <> depth) then Exit;
   score := FromTableScore(entry^.Score, ply);
   Result := (entry^.Bound = 1) or ((entry^.Bound = 2) and (score >= beta)) or
@@ -224,6 +227,7 @@ begin
   entry^.BoootOrdering := state.UseBoootOrdering;
   entry^.ContinuationHistory := state.Continuation <> nil;
   entry^.BoootContinuationBonus := state.UseBoootContinuationBonus;
+  entry^.ContinuationCapturePenalty := state.UseContinuationCapturePenalty;
   if score <= alpha then entry^.Bound := 3
   else if score >= beta then entry^.Bound := 2
   else entry^.Bound := 1;
@@ -489,7 +493,9 @@ begin
           if (moves[j].move and CapPromoFlag) = 0 then
             UpdateQuietHistory(state.QuietHistory^, board, moves[j].move, -bonus);
       end;
-      if (state.Continuation <> nil) and not quiescence and ((move and CapPromoFlag) = 0) then
+      if (state.Continuation <> nil) and not quiescence and
+         (((move and CapPromoFlag) = 0) or
+          (state.UseContinuationCapturePenalty and ((move and CaptureFlag) <> 0))) then
       begin
         if state.UseBoootContinuationBonus then bonus := AtomicBoootContinuationBonus(depth)
         else
@@ -497,8 +503,9 @@ begin
           bonus := depth * depth * 16;
           if bonus > 1024 then bonus := 1024;
         end;
-        AtomicContinuationUpdate(state.Continuation^, state.Contexts, ply,
-          board.Pos[move and 63], (move shr 6) and 63, bonus);
+        if (move and CapPromoFlag) = 0 then
+          AtomicContinuationUpdate(state.Continuation^, state.Contexts, ply,
+            board.Pos[move and 63], (move shr 6) and 63, bonus);
         for j := 0 to i - 1 do
           if (moves[j].move and CapPromoFlag) = 0 then
             AtomicContinuationUpdate(state.Continuation^, state.Contexts, ply,
@@ -525,7 +532,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   lmrStats: PAtomicLMRStats; useQuietHistory: boolean;
   quietHistory: PAtomicQuietHistory; useKillerMoves: boolean;
   killerMoves: PAtomicKillerMoves; useBoootOrdering: boolean;
-  continuation: PAtomicContinuationHistory; useBoootContinuationBonus: boolean): TAtomicSearchResult;
+  continuation: PAtomicContinuationHistory; useBoootContinuationBonus,
+  useContinuationCapturePenalty: boolean): TAtomicSearchResult;
 var state: TAdvancedState; outcome: TAtomicOutcome; moves: TMoveList;
     count, i, j, kept, value, alpha, searched: integer; undo: TAtomicUndo; allowed: boolean;
 begin
@@ -547,6 +555,7 @@ begin
   state.UseBoootOrdering := useBoootOrdering;
   state.Continuation := continuation;
   state.UseBoootContinuationBonus := (continuation <> nil) and useBoootContinuationBonus;
+  state.UseContinuationCapturePenalty := (continuation <> nil) and useContinuationCapturePenalty;
   state.UseQuietHistory := useQuietHistory;
   if useQuietHistory then
   begin
