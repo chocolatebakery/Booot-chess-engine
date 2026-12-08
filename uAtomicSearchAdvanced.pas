@@ -23,7 +23,7 @@ type
     Network: PAtomicNetwork;
     Score, Depth, Rule50: integer;
     Bound: byte; // 0 empty, 1 exact, 2 lower, 3 upper
-    Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory: boolean;
+    Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus: boolean;
   end;
   TAtomicMoveTable = record
     Entries: array of TAtomicMoveEntry;
@@ -60,7 +60,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   lmrStats: PAtomicLMRStats = nil; useQuietHistory: boolean = false;
   quietHistory: PAtomicQuietHistory = nil; useKillerMoves: boolean = false;
   killerMoves: PAtomicKillerMoves = nil; useBoootOrdering: boolean = false;
-  continuation: PAtomicContinuationHistory = nil): TAtomicSearchResult;
+  continuation: PAtomicContinuationHistory = nil;
+  useBoootContinuationBonus: boolean = false): TAtomicSearchResult;
 
 implementation
 
@@ -128,6 +129,7 @@ type
     KillerMoves: PAtomicKillerMoves;
     CaptureVictimWeight: integer;
     Continuation: PAtomicContinuationHistory;
+    UseBoootContinuationBonus: boolean;
     Contexts: TAtomicMoveContexts;
   end;
 
@@ -195,6 +197,7 @@ begin
      (entry^.KillerMoves <> state.UseKillerMoves) or
      (entry^.BoootOrdering <> state.UseBoootOrdering) or
      (entry^.ContinuationHistory <> (state.Continuation <> nil)) or
+     (entry^.BoootContinuationBonus <> state.UseBoootContinuationBonus) or
      (entry^.Depth <> depth) then Exit;
   score := FromTableScore(entry^.Score, ply);
   Result := (entry^.Bound = 1) or ((entry^.Bound = 2) and (score >= beta)) or
@@ -220,6 +223,7 @@ begin
   entry^.KillerMoves := state.UseKillerMoves;
   entry^.BoootOrdering := state.UseBoootOrdering;
   entry^.ContinuationHistory := state.Continuation <> nil;
+  entry^.BoootContinuationBonus := state.UseBoootContinuationBonus;
   if score <= alpha then entry^.Bound := 3
   else if score >= beta then entry^.Bound := 2
   else entry^.Bound := 1;
@@ -487,8 +491,12 @@ begin
       end;
       if (state.Continuation <> nil) and not quiescence and ((move and CapPromoFlag) = 0) then
       begin
-        bonus := depth * depth * 16;
-        if bonus > 1024 then bonus := 1024;
+        if state.UseBoootContinuationBonus then bonus := AtomicBoootContinuationBonus(depth)
+        else
+        begin
+          bonus := depth * depth * 16;
+          if bonus > 1024 then bonus := 1024;
+        end;
         AtomicContinuationUpdate(state.Continuation^, state.Contexts, ply,
           board.Pos[move and 63], (move shr 6) and 63, bonus);
         for j := 0 to i - 1 do
@@ -517,7 +525,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   lmrStats: PAtomicLMRStats; useQuietHistory: boolean;
   quietHistory: PAtomicQuietHistory; useKillerMoves: boolean;
   killerMoves: PAtomicKillerMoves; useBoootOrdering: boolean;
-  continuation: PAtomicContinuationHistory): TAtomicSearchResult;
+  continuation: PAtomicContinuationHistory; useBoootContinuationBonus: boolean): TAtomicSearchResult;
 var state: TAdvancedState; outcome: TAtomicOutcome; moves: TMoveList;
     count, i, j, kept, value, alpha, searched: integer; undo: TAtomicUndo; allowed: boolean;
 begin
@@ -538,6 +546,7 @@ begin
   state.UseLMR := useLMR and usePVS;
   state.UseBoootOrdering := useBoootOrdering;
   state.Continuation := continuation;
+  state.UseBoootContinuationBonus := (continuation <> nil) and useBoootContinuationBonus;
   state.UseQuietHistory := useQuietHistory;
   if useQuietHistory then
   begin

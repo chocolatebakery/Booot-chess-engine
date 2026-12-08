@@ -21,6 +21,7 @@ type
   PAtomicContinuationHistory = ^TAtomicContinuationHistory;
 
 procedure AtomicContinuationInit(var history: TAtomicContinuationHistory);
+function AtomicBoootContinuationBonus(depth: integer): integer;
 procedure AtomicRecordMoveContext(var context: TAtomicMoveContext; const board: TBoard;
   move: integer; inCheck: boolean);
 function AtomicContinuationScore(const history: TAtomicContinuationHistory;
@@ -32,6 +33,17 @@ implementation
 
 const PieceSlots = 2 * King + 1;
       CellCount = 4 * PieceSlots * 64 * PieceSlots * 64;
+
+function AtomicBoootContinuationBonus(depth: integer): integer;
+begin
+  // uSort.SortInit/GetStatBonus: the margin-based depth adjustment is a
+  // separate experiment and is deliberately not included here.
+  if depth < 0 then depth := 0;
+  if depth > 128 then depth := 128;
+  Result := (9 * depth + 270) * depth - 310;
+  if Result < 0 then Result := 0;
+  if Result > 2150 then Result := 2150;
+end;
 
 procedure AtomicContinuationInit(var history: TAtomicContinuationHistory);
 begin
