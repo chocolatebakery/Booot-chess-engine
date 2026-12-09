@@ -25,4 +25,11 @@ It uses the selected `ContinuationBonus`; select `booot` for Booot's formula.
 Atomic promotions remain tactical. The experiment changes continuation history
 only; ordinary quiet history and other original history updates remain separate.
 In this mode, `ContinuationCapturePenalty` is ignored. Transposition table
-scores distinguish the mode. Its playing strength has not been measured.
+scores distinguish the mode.
+
+In 14,576 games at 5+0.1 with the diagnostic Stormphrax network, this mode
+scored 6,583 wins, 6,537 losses and 1,456 draws against the previous update
+mode, approximately +1.1 Elo with a paired 95% bootstrap interval of -3.1 to
++5.3 Elo. The result is inconclusive; continuation history and the Booot bonus
+were enabled for both players. The option remains experimental and defaults
+to off.
