@@ -10,7 +10,7 @@ const AtomicContinuationDivisor = 32768;
 
 type
   TAtomicMoveContext = record
-    Piece, Dest: integer;
+    Piece, CounterPiece, Dest: integer;
     InCheck, Capture, Valid: boolean;
   end;
   TAtomicMoveContexts = array[0..AtomicSearchMaxPly] of TAtomicMoveContext;
@@ -24,6 +24,7 @@ procedure AtomicContinuationInit(var history: TAtomicContinuationHistory);
 function AtomicBoootContinuationBonus(depth: integer): integer;
 procedure AtomicRecordMoveContext(var context: TAtomicMoveContext; const board: TBoard;
   move: integer; inCheck: boolean);
+procedure AtomicFinalizeCounterContext(var context: TAtomicMoveContext; const board: TBoard);
 function AtomicContinuationScore(const history: TAtomicContinuationHistory;
   const contexts: TAtomicMoveContexts; ply, piece, dest: integer; inCheck: boolean): integer;
 procedure AtomicContinuationUpdate(var history: TAtomicContinuationHistory;
@@ -59,10 +60,20 @@ procedure AtomicRecordMoveContext(var context: TAtomicMoveContext; const board: 
   move: integer; inCheck: boolean);
 begin
   context.Piece := board.Pos[move and 63];
+  context.CounterPiece := context.Piece;
   context.Dest := (move shr 6) and 63;
   context.InCheck := inCheck;
   context.Capture := (move and CaptureFlag) <> 0;
   context.Valid := context.Piece <> Empty;
+end;
+
+procedure AtomicFinalizeCounterContext(var context: TAtomicMoveContext; const board: TBoard);
+begin
+  // Classical Booot indexes the piece on the destination after the move.
+  // A quiet promotion changes that piece; after an Atomic capture it has
+  // exploded, so retain the pre-move piece instead of indexing Empty.
+  if context.Valid and (board.Pos[context.Dest] <> Empty) then
+    context.CounterPiece := board.Pos[context.Dest];
 end;
 
 function CellIndex(const context: TAtomicMoveContext; piece, dest: integer): integer; inline;

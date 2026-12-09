@@ -44,3 +44,19 @@ In that comparison, continuation history scored 6,415 wins, 6,662 losses and
 approximately -5.9 Elo, with a paired 95% bootstrap interval of -10.0 to -1.9.
 The off-by-default setting remains in place. This measures the partial Atomic
 adaptation in these conditions, not Booot's complete original implementation.
+
+## Atomic countermoves
+
+`CounterMoves` is an experimental UCI option, disabled by default. It records
+quiet beta-cutoff responses by the previous move's piece and destination and
+orders legal counters after killers in Booot-style phased ordering. Capturing
+pieces are recorded before they explode; a quiet promotion uses the promoted
+piece. The table is private to each worker. In-check evasions keep their own
+ordering. It is independent of continuation history and does not prune moves.
+
+This conservative version does not yet reproduce all original Booot updates:
+quiet best moves without a cutoff, transposition-table cutoffs and the original
+LMR interaction are not adapted. A paired test is prepared with continuation
+history off, Booot ordering on, LMR and quiet history on, and killers off.
+The engine, network and book are held constant; only `CounterMoves` differs.
+The runner, test data and game files live outside this engine repository.
