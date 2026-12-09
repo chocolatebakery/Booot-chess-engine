@@ -38,3 +38,9 @@ The next comparison tests this mode directly against continuation history
 disabled. Both players use the same binary, Booot bonus and ordering, with
 LMR and quiet history enabled. Only the `ContinuationHistory` option differs.
 The local match runner and game files live outside this engine repository.
+
+In that comparison, continuation history scored 6,415 wins, 6,662 losses and
+1,499 draws in 14,576 games at 5+0.1 using the diagnostic Stormphrax network:
+approximately -5.9 Elo, with a paired 95% bootstrap interval of -10.0 to -1.9.
+The off-by-default setting remains in place. This measures the partial Atomic
+adaptation in these conditions, not Booot's complete original implementation.
