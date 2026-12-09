@@ -33,3 +33,8 @@ mode, approximately +1.1 Elo with a paired 95% bootstrap interval of -3.1 to
 +5.3 Elo. The result is inconclusive; continuation history and the Booot bonus
 were enabled for both players. The option remains experimental and defaults
 to off.
+
+The next comparison tests this mode directly against continuation history
+disabled. Both players use the same binary, Booot bonus and ordering, with
+LMR and quiet history enabled. Only the `ContinuationHistory` option differs.
+The local match runner and game files live outside this engine repository.
