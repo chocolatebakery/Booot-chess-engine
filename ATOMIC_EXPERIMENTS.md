@@ -60,3 +60,9 @@ LMR interaction are not adapted. A paired test is prepared with continuation
 history off, Booot ordering on, LMR and quiet history on, and killers off.
 The engine, network and book are held constant; only `CounterMoves` differs.
 The runner, test data and game files live outside this engine repository.
+
+In 14,576 games at 5+0.1 with the diagnostic Stormphrax network, countermoves
+scored 6,542 wins, 6,536 losses and 1,498 draws: approximately +0.14 Elo,
+with a paired 95% bootstrap interval of -3.93 to +4.24 Elo. This is
+inconclusive. The partial adaptation remains optional and disabled by default;
+the result does not measure Booot's complete countermove implementation.
