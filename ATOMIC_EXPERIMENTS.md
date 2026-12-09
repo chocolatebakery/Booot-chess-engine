@@ -66,3 +66,18 @@ scored 6,542 wins, 6,536 losses and 1,498 draws: approximately +0.14 Elo,
 with a paired 95% bootstrap interval of -3.93 to +4.24 Elo. This is
 inconclusive. The partial adaptation remains optional and disabled by default;
 the result does not measure Booot's complete countermove implementation.
+
+## Atomic capture history
+
+`CaptureHistory` is experimental and disabled by default. It adapts Booot's
+attacker/destination/victim table, gravity, depth bonus and score contribution;
+Atomic SEE still classifies captures and accounts for explosion material.
+En passant uses a pawn as victim for both scoring and updates, unlike the
+original update's empty destination. Capture promotions use the original pawn
+and victim; quiet promotions do not update this table.
+
+Internal search nodes reward the alpha-improving capture and penalize earlier
+unselected captures, but the original root updates are not yet adapted. Each
+worker owns its table, and the transposition table distinguishes the mode.
+The paired match runner, test files and game results are local and outside the
+engine repository; the previous engine binaries remain preserved.
