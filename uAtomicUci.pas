@@ -34,6 +34,7 @@ type
     FAdvanced, FUseLMR, FUseQuietHistory, FUseKillerMoves, FUseBoootOrdering, FUseContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates: boolean;
     FUseCounterMoves: boolean;
     FUseCaptureHistory: boolean;
+    FUseRootCaptureHistory: boolean;
     FMoveTable: PAtomicMoveTable;
     FQuietHistory: TAtomicQuietHistory;
     FKillerMoves: TAtomicKillerMoves;
@@ -52,7 +53,7 @@ type
     constructor Create(const board: TBoard; const keys: TKeys; depth: integer;
       nodeLimit: Int64; deadline: QWord; restrictRoot: boolean; const allowedMoves: TMoves;
       net: PAtomicNetwork; advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean;
-      captureVictimWeight, threads, hashMB: integer; useCounterMoves, useCaptureHistory: boolean);
+      captureVictimWeight, threads, hashMB: integer; useCounterMoves, useCaptureHistory, useRootCaptureHistory: boolean);
     destructor Destroy; override;
     function ShouldStop: boolean;
     function ReserveNode: boolean;
@@ -122,7 +123,7 @@ end;
 constructor TSearchWorker.Create(const board: TBoard; const keys: TKeys; depth: integer;
   nodeLimit: Int64; deadline: QWord; restrictRoot: boolean; const allowedMoves: TMoves;
   net: PAtomicNetwork; advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean;
-  captureVictimWeight, threads, hashMB: integer; useCounterMoves, useCaptureHistory: boolean);
+  captureVictimWeight, threads, hashMB: integer; useCounterMoves, useCaptureHistory, useRootCaptureHistory: boolean);
 begin
   inherited Create(true);
   FreeOnTerminate := false;
@@ -146,6 +147,7 @@ begin
   FUseBoootContinuationUpdates := useBoootContinuationUpdates;
   FUseCounterMoves := useCounterMoves and advanced;
   FUseCaptureHistory := useCaptureHistory and advanced;
+  FUseRootCaptureHistory := useRootCaptureHistory and FUseCaptureHistory;
   FCaptureVictimWeight := captureVictimWeight;
   FThreads := threads;
   FHashMB := hashMB;
@@ -480,7 +482,7 @@ begin
       resultAtDepth := AtomicAdvancedSearch(FBoard, depth, remaining, FKeys, nil, nil,
         FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
         FCaptureVictimWeight, -AtomicMateScore - 1, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
-        FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr)
+        FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory)
     else
       resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, remaining, FKeys,
         FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves);
@@ -718,7 +720,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     depth: integer; nodes, remaining, incTime, moveTime, timeBudget, depthValue: Int64; deadline: QWord;
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
     useCounterMoves: boolean;
-    useCaptureHistory: boolean;
+    useCaptureHistory, useRootCaptureHistory: boolean;
     net, newNet: PAtomicNetwork; filename, error: string; i, valueIndex, captureVictimWeight, paramValue, searchThreads, hashMB: integer;
     accumulator: TAtomicAccumulator; outcome: TAtomicOutcome;
 begin
@@ -736,6 +738,7 @@ begin
   useBoootContinuationUpdates := false;
   useCounterMoves := false;
   useCaptureHistory := false;
+  useRootCaptureHistory := false;
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
   captureVictimWeight := AtomicCaptureVictimWeightDefault;
@@ -763,6 +766,7 @@ begin
         SendLine('option name KillerMoves type check default false');
         SendLine('option name CounterMoves type check default false');
         SendLine('option name CaptureHistory type check default false');
+        SendLine('option name RootCaptureHistory type check default false');
         SendLine('option name BoootOrdering type check default false');
         SendLine('option name ContinuationHistory type check default false');
         SendLine('option name ContinuationCapturePenalty type check default false');
@@ -775,6 +779,16 @@ begin
       end
       else if words[0] = 'isready' then SendLine('readyok')
       else if words[0] = 'stop' then StopWorker(worker)
+      else if (words[0] = 'setoption') and (words.Count >= 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'rootcapturehistory') and
+              (LowerCase(words[3]) = 'value') then
+      begin
+        if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
+        begin
+          StopWorker(worker);
+          useRootCaptureHistory := LowerCase(words[4]) = 'true';
+        end;
+      end
       else if (words[0] = 'setoption') and (words.Count >= 5) and
               (words[1] = 'name') and (LowerCase(words[2]) = 'capturehistory') and
               (LowerCase(words[3]) = 'value') then
@@ -1015,7 +1029,7 @@ begin
         FindRootMoves(words, board, restrictRoot, allowedMoves);
         worker := TSearchWorker.Create(board, keys, depth, nodes, deadline, restrictRoot, allowedMoves, net,
           advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates,
-          captureVictimWeight, searchThreads, hashMB, useCounterMoves, useCaptureHistory);
+          captureVictimWeight, searchThreads, hashMB, useCounterMoves, useCaptureHistory, useRootCaptureHistory);
         worker.Start;
         // FPC may skip Execute when a suspended thread is terminated before
         // it starts, which would otherwise lose the required bestmove reply.

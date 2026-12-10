@@ -23,7 +23,7 @@ type
     Network: PAtomicNetwork;
     Score, Depth, Rule50: integer;
     Bound: byte; // 0 empty, 1 exact, 2 lower, 3 upper
-    Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty, BoootContinuationUpdates, CounterMoves, CaptureHistory: boolean;
+    Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty, BoootContinuationUpdates, CounterMoves, CaptureHistory, RootCaptureHistory: boolean;
   end;
   TAtomicMoveTable = record
     Entries: array of TAtomicMoveEntry;
@@ -72,7 +72,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   useContinuationCapturePenalty: boolean = false;
   useBoootContinuationUpdates: boolean = false;
   counterMoves: PAtomicCounterMoves = nil;
-  captureHistory: PAtomicCaptureHistory = nil): TAtomicSearchResult;
+  captureHistory: PAtomicCaptureHistory = nil;
+  useRootCaptureHistory: boolean = false): TAtomicSearchResult;
 
 implementation
 
@@ -165,6 +166,7 @@ type
     UseBoootContinuationUpdates: boolean;
     CounterMoves: PAtomicCounterMoves;
     CaptureHistory: PAtomicCaptureHistory;
+    UseRootCaptureHistory: boolean;
     Contexts: TAtomicMoveContexts;
   end;
 
@@ -237,6 +239,7 @@ begin
      (entry^.BoootContinuationUpdates <> state.UseBoootContinuationUpdates) or
      (entry^.CounterMoves <> (state.CounterMoves <> nil)) or
      (entry^.CaptureHistory <> (state.CaptureHistory <> nil)) or
+     (entry^.RootCaptureHistory <> state.UseRootCaptureHistory) or
      (entry^.Depth <> depth) then Exit;
   score := FromTableScore(entry^.Score, ply);
   Result := (entry^.Bound = 1) or ((entry^.Bound = 2) and (score >= beta)) or
@@ -267,6 +270,7 @@ begin
   entry^.BoootContinuationUpdates := state.UseBoootContinuationUpdates;
   entry^.CounterMoves := state.CounterMoves <> nil;
   entry^.CaptureHistory := state.CaptureHistory <> nil;
+  entry^.RootCaptureHistory := state.UseRootCaptureHistory;
   if score <= alpha then entry^.Bound := 3
   else if score >= beta then entry^.Bound := 2
   else entry^.Bound := 1;
@@ -624,9 +628,11 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   killerMoves: PAtomicKillerMoves; useBoootOrdering: boolean;
   continuation: PAtomicContinuationHistory; useBoootContinuationBonus,
   useContinuationCapturePenalty, useBoootContinuationUpdates: boolean;
-  counterMoves: PAtomicCounterMoves; captureHistory: PAtomicCaptureHistory): TAtomicSearchResult;
-var state: TAdvancedState; outcome: TAtomicOutcome; moves: TMoveList;
-    count, i, j, kept, value, alpha, searched: integer; undo: TAtomicUndo; allowed: boolean;
+  counterMoves: PAtomicCounterMoves; captureHistory: PAtomicCaptureHistory;
+  useRootCaptureHistory: boolean): TAtomicSearchResult;
+var state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
+    count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
+    undo: TAtomicUndo; allowed: boolean;
 begin
   FillChar(Result, SizeOf(Result), 0);
   FillChar(state, SizeOf(state), 0);
@@ -650,6 +656,7 @@ begin
   state.UseBoootContinuationUpdates := (continuation <> nil) and useBoootContinuationUpdates;
   state.CounterMoves := counterMoves;
   state.CaptureHistory := captureHistory;
+  state.UseRootCaptureHistory := useRootCaptureHistory and (captureHistory <> nil);
   state.UseQuietHistory := useQuietHistory;
   if useQuietHistory then
   begin
@@ -715,6 +722,8 @@ begin
   if rootAlpha > AtomicMateScore then rootAlpha := AtomicMateScore;
   alpha := rootAlpha;
   searched := 0;
+  alphaMove := 0;
+  captureCount := 0;
   for i := 0 to count - 1 do
   begin
     if (state.Continuation <> nil) or (state.CounterMoves <> nil) then
@@ -736,10 +745,22 @@ begin
     if state.Aborted then Break;
     Inc(searched);
     if value > Result.Score then begin Result.Move := moves[i].move; Result.Score := value; end;
-    if value > alpha then alpha := value;
+    if value > alpha then begin alpha := value; alphaMove := moves[i].move; end;
+    // As in Booot, keep captures that did not improve alpha when searched.
+    if state.UseRootCaptureHistory and (moves[i].move <> alphaMove) and
+       ((moves[i].move and CaptureFlag) <> 0) then
+    begin
+      oldCaptures[captureCount].move := moves[i].move;
+      Inc(captureCount);
+    end;
   end;
   Result.Nodes := state.Nodes;
   Result.Complete := not state.Aborted;
+  // This root uses a fixed full upper bound, not Booot's aspiration beta.
+  // Never update from an interrupted search or an upper-bound-only fail-low.
+  if Result.Complete and state.UseRootCaptureHistory and (alphaMove <> 0) then
+    AtomicBoootUpdateCaptures(state.CaptureHistory^, board, alphaMove, depth,
+      Result.Score - (AtomicMateScore + 1), oldCaptures, captureCount);
   if Result.Score = -AtomicMateScore - 1 then Result.Score := 0;
   if Result.Complete then StoreTableMove(board, Result.Move, state.MoveTable);
 end;

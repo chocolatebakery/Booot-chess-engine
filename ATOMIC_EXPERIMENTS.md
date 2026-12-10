@@ -87,3 +87,22 @@ history scored 6,552 wins, 6,492 losses and 1,532 draws: approximately +1.43
 Elo, with a paired 95% bootstrap interval of -2.00 to +4.86 Elo. This is
 inconclusive. The partial adaptation remains optional and disabled by default;
 the result does not measure Booot's complete root-update behavior.
+
+## Root capture history experiment
+
+`RootCaptureHistory` is a separate UCI option, disabled by default and active
+only when `CaptureHistory` is enabled in the advanced search with `Threads=1`.
+It applies the same Atomic capture updates after a completed root search that
+improves alpha: reward the best capture, and penalize previously searched
+captures that did not improve alpha. No root update is made on interruption or
+fail-low; `searchmoves` limits the candidates used. The history remains local
+to the search worker and TT scores distinguish the option.
+
+This is an adaptation, not a complete reproduction of original Booot root
+search: Atomic currently has a fixed full upper bound instead of the original
+aspiration beta. Its parallel search divides the root into groups; the new
+root update is intentionally inactive with multiple threads rather than
+learning from partial groups. Internal capture history still works as before.
+The previous executable is preserved for comparison. A paired test is prepared
+with the same executable and `CaptureHistory=true` on both sides; only
+`RootCaptureHistory` differs. Match scripts and game files are local.
