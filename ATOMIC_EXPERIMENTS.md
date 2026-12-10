@@ -114,3 +114,21 @@ inconclusive. It measures this partial, single-thread adaptation with internal
 capture history enabled; the root option remains experimental and defaults to
 off. The match used the recorded Cute Chess results, including 31 games marked
 as illegal move (0000).
+
+## Booot-style aspiration windows
+
+`Aspiration` is experimental and defaults to false. With advanced search and
+one thread, depth six onwards starts with a window of 10 around the last
+completed score. As in Booot, fail-low moves beta to the midpoint and lowers
+alpha; fail-high raises beta; delta grows by delta div 4 plus 2. All attempts
+use the full iteration depth and share its node and time limits. Interrupted
+or unfinished retries retain the previous completed move. Atomic mate scores
+and restricted root moves keep the existing rules. Parallel and reference
+searches do not use the option.
+
+This is a partial adaptation: original Booot also temporarily reduces retry
+depth after fail-high and changes time reserves. Those behaviors are deferred,
+so this experiment isolates the windows and their re-searches. Root capture
+history, if enabled, uses the current root beta for its original margin rule.
+The preserved binary and new binary remain separate; the local match runner
+uses the same new engine for both players and varies only `Aspiration`.
