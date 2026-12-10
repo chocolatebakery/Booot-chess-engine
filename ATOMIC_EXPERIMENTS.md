@@ -81,3 +81,9 @@ unselected captures, but the original root updates are not yet adapted. Each
 worker owns its table, and the transposition table distinguishes the mode.
 The paired match runner, test files and game results are local and outside the
 engine repository; the previous engine binaries remain preserved.
+
+In 14,576 games at 5+0.1 with the diagnostic Stormphrax network, capture
+history scored 6,552 wins, 6,492 losses and 1,532 draws: approximately +1.43
+Elo, with a paired 95% bootstrap interval of -2.00 to +4.86 Elo. This is
+inconclusive. The partial adaptation remains optional and disabled by default;
+the result does not measure Booot's complete root-update behavior.
