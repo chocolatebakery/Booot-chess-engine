@@ -106,3 +106,11 @@ learning from partial groups. Internal capture history still works as before.
 The previous executable is preserved for comparison. A paired test is prepared
 with the same executable and `CaptureHistory=true` on both sides; only
 `RootCaptureHistory` differs. Match scripts and game files are local.
+
+In 14,576 games at 5+0.1 with the diagnostic Stormphrax network, root capture
+history scored 6,514 wins, 6,480 losses and 1,582 draws: approximately +0.81
+Elo with a paired 95% bootstrap interval of -1.95 to +3.58 Elo. This is
+inconclusive. It measures this partial, single-thread adaptation with internal
+capture history enabled; the root option remains experimental and defaults to
+off. The match used the recorded Cute Chess results, including 31 games marked
+as illegal move (0000).
