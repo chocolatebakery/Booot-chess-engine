@@ -141,3 +141,11 @@ in subsequent single-thread experiments with this tested configuration;
 the engine default remains false until the different default ordering and
 other conditions are evaluated. The match used the recorded Cute Chess
 results, including 21 games marked as illegal move (0000).
+
+A follow-up match is prepared with `BoootOrdering=false`, the engine default.
+It compares aspiration on and off using the same engine, network, book and
+settings as the previous match; the local runner verifies their hashes against
+the previous manifest. This measures the effect of aspiration under the
+default ordering and provides another condition for deciding whether to
+enable it by default. Local match files and analysis tools are outside this
+engine repository; the engine itself is unchanged.
