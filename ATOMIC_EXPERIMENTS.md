@@ -132,3 +132,12 @@ so this experiment isolates the windows and their re-searches. Root capture
 history, if enabled, uses the current root beta for its original margin rule.
 The preserved binary and new binary remain separate; the local match runner
 uses the same new engine for both players and varies only `Aspiration`.
+
+In 14,576 games at 5+0.1 with the diagnostic Stormphrax network and Booot
+ordering enabled, aspiration scored 6,602 wins, 6,258 losses and 1,716 draws:
+approximately +8.20 Elo, with a paired 95% bootstrap interval of +4.98 to
++11.40 Elo. This supports a gain under the tested conditions. Use aspiration
+in subsequent single-thread experiments with this tested configuration;
+the engine default remains false until the different default ordering and
+other conditions are evaluated. The match used the recorded Cute Chess
+results, including 21 games marked as illegal move (0000).
