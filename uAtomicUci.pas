@@ -774,7 +774,7 @@ begin
   useCounterMoves := false;
   useCaptureHistory := false;
   useRootCaptureHistory := false;
-  useAspiration := false;
+  useAspiration := true;
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
   captureVictimWeight := AtomicCaptureVictimWeightDefault;
@@ -803,7 +803,7 @@ begin
         SendLine('option name CounterMoves type check default false');
         SendLine('option name CaptureHistory type check default false');
         SendLine('option name RootCaptureHistory type check default false');
-        SendLine('option name Aspiration type check default false');
+        SendLine('option name Aspiration type check default true');
         SendLine('option name BoootOrdering type check default false');
         SendLine('option name ContinuationHistory type check default false');
         SendLine('option name ContinuationCapturePenalty type check default false');

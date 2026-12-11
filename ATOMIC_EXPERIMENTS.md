@@ -117,7 +117,7 @@ as illegal move (0000).
 
 ## Booot-style aspiration windows
 
-`Aspiration` is experimental and defaults to false. With advanced search and
+`Aspiration` defaults to true. With advanced search and
 one thread, depth six onwards starts with a window of 10 around the last
 completed score. As in Booot, fail-low moves beta to the midpoint and lowers
 alpha; fail-high raises beta; delta grows by delta div 4 plus 2. All attempts
@@ -137,15 +137,16 @@ In 14,576 games at 5+0.1 with the diagnostic Stormphrax network and Booot
 ordering enabled, aspiration scored 6,602 wins, 6,258 losses and 1,716 draws:
 approximately +8.20 Elo, with a paired 95% bootstrap interval of +4.98 to
 +11.40 Elo. This supports a gain under the tested conditions. Use aspiration
-in subsequent single-thread experiments with this tested configuration;
-the engine default remains false until the different default ordering and
-other conditions are evaluated. The match used the recorded Cute Chess
+in subsequent single-thread experiments with this tested configuration.
+The match used the recorded Cute Chess
 results, including 21 games marked as illegal move (0000).
 
-A follow-up match is prepared with `BoootOrdering=false`, the engine default.
-It compares aspiration on and off using the same engine, network, book and
-settings as the previous match; the local runner verifies their hashes against
-the previous manifest. This measures the effect of aspiration under the
-default ordering and provides another condition for deciding whether to
-enable it by default. Local match files and analysis tools are outside this
-engine repository; the engine itself is unchanged.
+A follow-up match with `BoootOrdering=false`, the engine default, compared
+aspiration on and off using the same engine, network, book and other settings.
+In 14,576 games at 5+0.1, aspiration scored 6,588 wins, 6,304 losses and
+1,684 draws: +6.77 Elo with a paired 95% bootstrap interval of +3.46 to
++10.09 Elo. Both orderings thus showed gains under these conditions. Aspiration
+is now enabled by default and remains configurable through UCI; it applies
+only to advanced single-thread search. Other time controls, networks and
+threading configurations were not measured by these matches. Local match
+files and analysis tools remain outside this engine repository.
