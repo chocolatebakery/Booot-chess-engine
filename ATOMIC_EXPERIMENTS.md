@@ -208,3 +208,11 @@ conditions. It remains optional and disabled by default until the default
 ordering is also evaluated; the previously approved Atomic LMR remains
 available. The result does not measure Booot's complete original LMR.
 The recorded Cute Chess results include 23 games marked illegal move (0000).
+
+A follow-up match is prepared with `BoootOrdering=false`, the engine default.
+It compares `BoootLMR` on and off using the same engine, network, book and
+other settings as the previous match; the local runner verifies their hashes
+against the previous manifest. This measures the table adaptation under the
+default ordering and provides another condition for deciding whether to
+enable it by default. Local match files and analysis tools are outside this
+engine repository; the engine itself is unchanged.
