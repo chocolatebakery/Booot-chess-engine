@@ -180,3 +180,22 @@ that can accept a reduced-depth result. The option remains off by default;
 the previously tested aspiration windows remain enabled by default. The match
 used the recorded Cute Chess results, including 16 games marked as illegal
 move (0000).
+
+## Booot LMR base table experiment
+
+`BoootLMR` is a separate UCI option, disabled by default, requiring `LMR=true`
+in advanced search. It replaces the existing fixed one-ply reduction with the
+original Booot base table for `improving=true`, indexed by node depth and the
+one-based number of the searched move. Indices clamp to 1..64 as in the
+original upper bound. Atomic's existing reduction eligibility, check and mate
+guards, and full-depth re-search remain in place; reductions are bounded so
+the child retains at least one ply. The table may request zero reductions.
+
+This is not the complete original Booot LMR: Atomic has not yet implemented
+the original improving evaluation or its TT/PV, cutoff, killer, countermove,
+history and singular-move adjustments, nor its root LMR and dynamic re-search
+depth. The Atomic check guard is stricter than the original. The TT separates
+the two modes and each parallel worker receives the configured mode.
+The paired match holds `LMR=true`, `Aspiration=true`, `BoootOrdering=true`
+and the other settings constant and changes only `BoootLMR`; the engine,
+network, runner and game files are preserved as separate local artifacts.
