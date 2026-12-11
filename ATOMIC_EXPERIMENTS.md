@@ -199,3 +199,12 @@ the two modes and each parallel worker receives the configured mode.
 The paired match holds `LMR=true`, `Aspiration=true`, `BoootOrdering=true`
 and the other settings constant and changes only `BoootLMR`; the engine,
 network, runner and game files are preserved as separate local artifacts.
+
+In 14,576 games at 5+0.1 with the diagnostic Stormphrax network and Booot
+ordering enabled, this partial Booot LMR adaptation scored 6,508 wins, 6,234
+losses and 1,834 draws: approximately +6.53 Elo, with a paired 95% bootstrap
+interval of +2.45 to +10.56 Elo. This supports a gain under the tested
+conditions. It remains optional and disabled by default until the default
+ordering is also evaluated; the previously approved Atomic LMR remains
+available. The result does not measure Booot's complete original LMR.
+The recorded Cute Chess results include 23 games marked illegal move (0000).
