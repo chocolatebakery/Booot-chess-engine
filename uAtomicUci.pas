@@ -36,6 +36,7 @@ type
     FUseCaptureHistory: boolean;
     FUseRootCaptureHistory: boolean;
     FUseAspiration: boolean;
+    FUseAspirationFailHighReduction: boolean;
     FMoveTable: PAtomicMoveTable;
     FQuietHistory: TAtomicQuietHistory;
     FKillerMoves: TAtomicKillerMoves;
@@ -54,7 +55,7 @@ type
     constructor Create(const board: TBoard; const keys: TKeys; depth: integer;
       nodeLimit: Int64; deadline: QWord; restrictRoot: boolean; const allowedMoves: TMoves;
       net: PAtomicNetwork; advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean;
-      captureVictimWeight, threads, hashMB: integer; useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration: boolean);
+      captureVictimWeight, threads, hashMB: integer; useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction: boolean);
     destructor Destroy; override;
     function ShouldStop: boolean;
     function ReserveNode: boolean;
@@ -124,7 +125,7 @@ end;
 constructor TSearchWorker.Create(const board: TBoard; const keys: TKeys; depth: integer;
   nodeLimit: Int64; deadline: QWord; restrictRoot: boolean; const allowedMoves: TMoves;
   net: PAtomicNetwork; advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean;
-  captureVictimWeight, threads, hashMB: integer; useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration: boolean);
+  captureVictimWeight, threads, hashMB: integer; useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction: boolean);
 begin
   inherited Create(true);
   FreeOnTerminate := false;
@@ -150,6 +151,7 @@ begin
   FUseCaptureHistory := useCaptureHistory and advanced;
   FUseRootCaptureHistory := useRootCaptureHistory and FUseCaptureHistory;
   FUseAspiration := useAspiration and advanced;
+  FUseAspirationFailHighReduction := useAspirationFailHighReduction and FUseAspiration;
   FCaptureVictimWeight := captureVictimWeight;
   FThreads := threads;
   FHashMB := hashMB;
@@ -429,8 +431,9 @@ begin
 end;
 
 procedure TSearchWorker.Execute;
-var depth, bestMove, remaining, matePly, lastScore, rootAlpha, rootBeta, delta: integer;
-    totalNodes: Int64; iterationComplete: boolean;
+var depth, bestMove, remaining, matePly, lastScore, rootAlpha, rootBeta, delta,
+    retryReduction, attemptDepth: integer;
+    totalNodes: Int64; iterationComplete, fullDepthOnly: boolean;
     resultAtDepth: TAtomicSearchResult; s: string; continuationPtr: PAtomicContinuationHistory;
     counterPtr: PAtomicCounterMoves;
     capturePtr: PAtomicCaptureHistory;
@@ -486,6 +489,8 @@ begin
       if rootBeta > AtomicMateScore + 1 then rootBeta := AtomicMateScore + 1;
     end;
     iterationComplete := false;
+    retryReduction := 0;
+    fullDepthOnly := false;
     while not ShouldStop do
     begin
       remaining := 0;
@@ -495,8 +500,18 @@ begin
         if FNodeLimit - totalNodes > High(integer) then remaining := High(integer)
         else remaining := FNodeLimit - totalNodes;
       end;
+      attemptDepth := depth;
+      if FUseAspirationFailHighReduction and not fullDepthOnly then
+      begin
+        attemptDepth := depth - retryReduction;
+        if attemptDepth < 1 then attemptDepth := 1;
+      end;
+      {$IFDEF ATOMIC_ASPIRATION_TRACE}
+      SendLine('info string aspiration attempt target ' + IntToStr(depth) +
+        ' depth ' + IntToStr(attemptDepth));
+      {$ENDIF}
       if FAdvanced then
-        resultAtDepth := AtomicAdvancedSearch(FBoard, depth, remaining, FKeys, nil, nil,
+        resultAtDepth := AtomicAdvancedSearch(FBoard, attemptDepth, remaining, FKeys, nil, nil,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
           FCaptureVictimWeight, rootAlpha, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
           FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta)
@@ -511,6 +526,7 @@ begin
       begin iterationComplete := true; Break; end;
       if resultAtDepth.Score <= rootAlpha then
       begin
+        retryReduction := 0;
         rootBeta := (rootAlpha + rootBeta) div 2;
         rootAlpha := resultAtDepth.Score - delta;
         if rootAlpha < -AtomicMateScore - 1 then rootAlpha := -AtomicMateScore - 1;
@@ -519,6 +535,20 @@ begin
       begin
         rootBeta := resultAtDepth.Score + delta;
         if rootBeta > AtomicMateScore + 1 then rootBeta := AtomicMateScore + 1;
+        // Booot's hbc grows only for scores below 1200 cp in magnitude.
+        if FUseAspirationFailHighReduction and not fullDepthOnly and
+           (Abs(resultAtDepth.Score) < 1200) and (retryReduction < depth - 1) then
+          Inc(retryReduction);
+      end
+      else if attemptDepth < depth then
+      begin
+        // Reduced searches guide ordering and window expansion, but cannot
+        // certify the score or the reported full-depth iteration.
+        {$IFDEF ATOMIC_ASPIRATION_TRACE}
+        SendLine('info string aspiration verify target ' + IntToStr(depth));
+        {$ENDIF}
+        fullDepthOnly := true;
+        Continue;
       end
       else begin iterationComplete := true; Break; end;
       delta := delta + delta div 4 + 2;
@@ -755,7 +785,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     depth: integer; nodes, remaining, incTime, moveTime, timeBudget, depthValue: Int64; deadline: QWord;
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
     useCounterMoves: boolean;
-    useCaptureHistory, useRootCaptureHistory, useAspiration: boolean;
+    useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction: boolean;
     net, newNet: PAtomicNetwork; filename, error: string; i, valueIndex, captureVictimWeight, paramValue, searchThreads, hashMB: integer;
     accumulator: TAtomicAccumulator; outcome: TAtomicOutcome;
 begin
@@ -775,6 +805,7 @@ begin
   useCaptureHistory := false;
   useRootCaptureHistory := false;
   useAspiration := true;
+  useAspirationFailHighReduction := false;
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
   captureVictimWeight := AtomicCaptureVictimWeightDefault;
@@ -804,6 +835,7 @@ begin
         SendLine('option name CaptureHistory type check default false');
         SendLine('option name RootCaptureHistory type check default false');
         SendLine('option name Aspiration type check default true');
+        SendLine('option name AspirationFailHighReduction type check default false');
         SendLine('option name BoootOrdering type check default false');
         SendLine('option name ContinuationHistory type check default false');
         SendLine('option name ContinuationCapturePenalty type check default false');
@@ -816,6 +848,16 @@ begin
       end
       else if words[0] = 'isready' then SendLine('readyok')
       else if words[0] = 'stop' then StopWorker(worker)
+      else if (words[0] = 'setoption') and (words.Count >= 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'aspirationfailhighreduction') and
+              (LowerCase(words[3]) = 'value') then
+      begin
+        if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
+        begin
+          StopWorker(worker);
+          useAspirationFailHighReduction := LowerCase(words[4]) = 'true';
+        end;
+      end
       else if (words[0] = 'setoption') and (words.Count >= 5) and
               (words[1] = 'name') and (LowerCase(words[2]) = 'aspiration') and
               (LowerCase(words[3]) = 'value') then
@@ -1076,7 +1118,7 @@ begin
         FindRootMoves(words, board, restrictRoot, allowedMoves);
         worker := TSearchWorker.Create(board, keys, depth, nodes, deadline, restrictRoot, allowedMoves, net,
           advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates,
-          captureVictimWeight, searchThreads, hashMB, useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration);
+          captureVictimWeight, searchThreads, hashMB, useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction);
         worker.Start;
         // FPC may skip Execute when a suspended thread is terminated before
         // it starts, which would otherwise lose the required bestmove reply.

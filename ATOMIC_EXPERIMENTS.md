@@ -150,3 +150,22 @@ is now enabled by default and remains configurable through UCI; it applies
 only to advanced single-thread search. Other time controls, networks and
 threading configurations were not measured by these matches. Local match
 files and analysis tools remain outside this engine repository.
+
+## Verified fail-high retry reduction
+
+`AspirationFailHighReduction` is a separate UCI option, disabled by default.
+It applies only to advanced single-thread search with `Aspiration=true`. As in
+Booot's `Iterate`, each fail-high with absolute score below 1200 increments a
+retry reduction, bounded so depth remains at least one; fail-low resets it.
+Unlike original Booot, an in-window reduced result is always verified at the
+full iteration depth before the engine reports that iteration. If verification
+misses the window, retries stay at full depth. Every attempt shares the same
+node and time limits; interruption preserves the last completed iteration.
+
+The reduced probes may still alter move ordering, TT state and histories, so
+the verification does not make selective searches equivalent in all cases.
+The 1200 threshold is inherited from Booot, and has not been tuned or proven
+optimal for the Atomic evaluator. An optional compile-time trace is used only
+by tests to confirm a reduced attempt is followed by full-depth verification.
+The match compares the same new engine and settings with this option on/off;
+the previous executable, local match runner and results are preserved separately.
