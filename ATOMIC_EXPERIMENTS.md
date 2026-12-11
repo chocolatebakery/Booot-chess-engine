@@ -170,3 +170,13 @@ optimal for the Atomic evaluator. An optional compile-time trace is used only
 by tests to confirm a reduced attempt is followed by full-depth verification.
 The match compares the same new engine and settings with this option on/off;
 the previous executable, local match runner and results are preserved separately.
+
+In 14,576 games at 5+0.1 with the diagnostic Stormphrax network and Booot
+ordering enabled, verified reduced retries scored 6,310 wins, 6,421 losses
+and 1,845 draws: approximately -2.65 Elo, with a paired 95% bootstrap
+interval of -5.63 to +0.29 Elo. The result is inconclusive, with a negative
+estimate. This tests the verified adaptation, not the original Booot behavior
+that can accept a reduced-depth result. The option remains off by default;
+the previously tested aspiration windows remain enabled by default. The match
+used the recorded Cute Chess results, including 16 games marked as illegal
+move (0000).
