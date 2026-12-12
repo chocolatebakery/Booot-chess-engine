@@ -242,3 +242,9 @@ depth-6 sample. Threaded searches, node limits and Atomic positions were
 also checked. A local paired match is prepared with this option on and off;
 four integration games verified the settings but do not measure playing
 strength. The datagen path remains unchanged.
+
+In the complete 14,576-game match, improving scored 6,326 wins, 6,454 losses
+and 1,796 draws: approximately -3.05 Elo, with a paired bootstrap 95% interval
+of -7.03 to +1.00 Elo. The result is inconclusive; the option remains available
+and disabled by default for possible retesting with an independently trained
+network. The tested baseline executable and match artifacts are preserved.
