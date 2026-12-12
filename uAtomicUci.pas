@@ -808,7 +808,7 @@ begin
   useRootCaptureHistory := false;
   useAspiration := true;
   useAspirationFailHighReduction := false;
-  useBoootLMR := false;
+  useBoootLMR := true;
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
   captureVictimWeight := AtomicCaptureVictimWeightDefault;
@@ -832,7 +832,7 @@ begin
         SendLine('option name Threads type spin default 1 min 1 max ' + IntToStr(AtomicMaxSearchThreads));
         SendLine('option name Hash type spin default 16 min 1 max ' + IntToStr(AtomicMaxHashMB));
         SendLine('option name LMR type check default true');
-        SendLine('option name BoootLMR type check default false');
+        SendLine('option name BoootLMR type check default true');
         SendLine('option name QuietHistory type check default true');
         SendLine('option name KillerMoves type check default false');
         SendLine('option name CounterMoves type check default false');

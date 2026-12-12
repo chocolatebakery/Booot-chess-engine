@@ -183,7 +183,7 @@ move (0000).
 
 ## Booot LMR base table experiment
 
-`BoootLMR` is a separate UCI option, disabled by default, requiring `LMR=true`
+`BoootLMR` is a separate UCI option, enabled by default, requiring `LMR=true`
 in advanced search. It replaces the existing fixed one-ply reduction with the
 original Booot base table for `improving=true`, indexed by node depth and the
 one-based number of the searched move. Indices clamp to 1..64 as in the
@@ -204,15 +204,23 @@ In 14,576 games at 5+0.1 with the diagnostic Stormphrax network and Booot
 ordering enabled, this partial Booot LMR adaptation scored 6,508 wins, 6,234
 losses and 1,834 draws: approximately +6.53 Elo, with a paired 95% bootstrap
 interval of +2.45 to +10.56 Elo. This supports a gain under the tested
-conditions. It remains optional and disabled by default until the default
-ordering is also evaluated; the previously approved Atomic LMR remains
-available. The result does not measure Booot's complete original LMR.
+conditions. The previously approved Atomic LMR remains available by setting
+`BoootLMR=false`. The result does not measure Booot's complete original LMR.
 The recorded Cute Chess results include 23 games marked illegal move (0000).
 
-A follow-up match is prepared with `BoootOrdering=false`, the engine default.
+A follow-up match was run with `BoootOrdering=false`, the engine default.
 It compares `BoootLMR` on and off using the same engine, network, book and
 other settings as the previous match; the local runner verifies their hashes
 against the previous manifest. This measures the table adaptation under the
 default ordering and provides another condition for deciding whether to
-enable it by default. Local match files and analysis tools are outside this
-engine repository; the engine itself is unchanged.
+enable it by default. In 14,576 games BoootLMR scored 6,572 wins, 6,203
+losses and 1,801 draws: +8.80 Elo, with a paired bootstrap 95% interval of
++4.62 to +12.88 Elo. The hashes matched and all 7,288 opening pairs were
+validated. These results retain 28 0000 adjudications and one illegal-move
+adjudication for e1c1; the latter was legal according to Booot, Fairy and
+python-chess in the recorded position. The reason Cute Chess rejected it
+cannot be established from the available log. The 28 0000 positions were
+also checked against Fairy. Local match files and analysis tools are outside
+this engine repository. After both matches, the UCI default was changed to
+`BoootLMR=true`; the existing datagen search does not enable LMR and is
+unchanged. The tested executable remains preserved separately.
