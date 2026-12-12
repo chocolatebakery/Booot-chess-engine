@@ -28,6 +28,7 @@ type
   TAtomicMoveTable = record
     Entries: array of TAtomicMoveEntry;
     Mask: SizeUInt;
+    Grouped: boolean;
   end;
   PAtomicMoveTable = ^TAtomicMoveTable;
   TAtomicLMRStats = record
@@ -42,9 +43,11 @@ type
   PAtomicCounterMoves = ^TAtomicCounterMoves;
 
 function AtomicTTEntriesForBudget(bytes: QWord): SizeUInt;
-function AtomicTTCreateBytes(bytes: QWord): PAtomicMoveTable;
+function AtomicTTCreateBytes(bytes: QWord; grouped: boolean = false): PAtomicMoveTable;
 procedure AtomicTTClear(table: PAtomicMoveTable);
 procedure AtomicTTFree(var table: PAtomicMoveTable);
+function AtomicTTFindIndex(table: PAtomicMoveTable; key: Int64): SizeInt;
+function AtomicTTSelectIndex(table: PAtomicMoveTable; key: Int64): SizeUInt;
 function AtomicCounterMove(const counters: TAtomicCounterMoves;
   const context: TAtomicMoveContext): integer;
 procedure AtomicRememberCounterMove(var counters: TAtomicCounterMoves;
@@ -80,7 +83,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
 
 implementation
 
-uses uAtomicBoard, uAtomicSee, uBitBoards;
+uses SysUtils, uAtomicBoard, uAtomicSee, uBitBoards;
 
 var BoootLMRTable: array[boolean, 1..64, 1..64] of byte;
 
@@ -104,7 +107,7 @@ begin
     Result := Result * 2;
 end;
 
-function AtomicTTCreateBytes(bytes: QWord): PAtomicMoveTable;
+function AtomicTTCreateBytes(bytes: QWord; grouped: boolean): PAtomicMoveTable;
 var count: SizeUInt;
 begin
   Result := nil;
@@ -114,11 +117,54 @@ begin
   try
     SetLength(Result^.Entries, count);
     Result^.Mask := count - 1;
+    Result^.Grouped := grouped and (count >= 4);
   except
     Dispose(Result);
     Result := nil;
     raise;
   end;
+end;
+
+function AtomicTTFindIndex(table: PAtomicMoveTable; key: Int64): SizeInt;
+var base, index: SizeUInt; i, width: integer;
+begin
+  Result := -1;
+  if table = nil then Exit;
+  if table^.Grouped then
+  begin
+    base := SizeUInt(QWord(key) and (table^.Mask shr 2)) shl 2;
+    width := 4;
+  end
+  else begin base := SizeUInt(QWord(key) and table^.Mask); width := 1; end;
+  for i := 0 to width - 1 do
+  begin
+    index := base + SizeUInt(i);
+    if (table^.Entries[index].Key = key) and
+       ((table^.Entries[index].Bound <> 0) or (table^.Entries[index].Move <> 0)) then
+      Exit(SizeInt(index));
+  end;
+end;
+
+function AtomicTTSelectIndex(table: PAtomicMoveTable; key: Int64): SizeUInt;
+var base, index, victim: SizeUInt; found: SizeInt; i, width, rank, victimRank: integer;
+begin
+  if table = nil then raise Exception.Create('cannot select slot from a nil table');
+  if not table^.Grouped then Exit(SizeUInt(QWord(key) and table^.Mask));
+  found := AtomicTTFindIndex(table, key);
+  if found >= 0 then Exit(SizeUInt(found));
+  base := SizeUInt(QWord(key) and (table^.Mask shr 2)) shl 2;
+  width := 4;
+  victim := base;
+  victimRank := High(integer);
+  for i := 0 to width - 1 do
+  begin
+    index := base + SizeUInt(i);
+    if (table^.Entries[index].Bound = 0) and (table^.Entries[index].Move = 0) then Exit(index);
+    if table^.Entries[index].Bound = 0 then rank := Low(integer)
+    else rank := table^.Entries[index].Depth;
+    if rank < victimRank then begin victim := index; victimRank := rank; end;
+  end;
+  Result := victim;
 end;
 
 procedure AtomicTTClear(table: PAtomicMoveTable);
@@ -195,19 +241,19 @@ begin
 end;
 
 function TableMove(const board: TBoard; table: PAtomicMoveTable): integer;
-var index: SizeUInt;
+var index: SizeInt;
 begin
   Result := 0;
   if table = nil then Exit;
-  index := SizeUInt(QWord(board.Key) and table^.Mask);
-  if table^.Entries[index].Key = board.Key then Result := table^.Entries[index].Move;
+  index := AtomicTTFindIndex(table, board.Key);
+  if index >= 0 then Result := table^.Entries[index].Move;
 end;
 
 procedure StoreTableMove(const board: TBoard; move: integer; table: PAtomicMoveTable);
 var index: SizeUInt;
 begin
   if (table = nil) or (move = 0) then Exit;
-  index := SizeUInt(QWord(board.Key) and table^.Mask);
+  index := AtomicTTSelectIndex(table, board.Key);
   if table^.Entries[index].Key <> board.Key then table^.Entries[index].Bound := 0;
   table^.Entries[index].Key := board.Key;
   table^.Entries[index].Move := move;
@@ -234,12 +280,13 @@ end;
 
 function ProbeScore(const board: TBoard; depth, ply, alpha, beta: integer;
   const state: TAdvancedState; out score: integer): boolean;
-var index: SizeUInt; entry: ^TAtomicMoveEntry;
+var index: SizeInt; entry: ^TAtomicMoveEntry;
 begin
   Result := false;
   // User callbacks may be stateful. Only cache the immutable network evaluator.
   if (state.MoveTable = nil) or (state.Net = nil) or (depth <= 0) then Exit;
-  index := SizeUInt(QWord(board.Key) and state.MoveTable^.Mask);
+  index := AtomicTTFindIndex(state.MoveTable, board.Key);
+  if index < 0 then Exit;
   entry := @state.MoveTable^.Entries[index];
   if (entry^.Bound = 0) or (entry^.Key <> board.Key) or
      (entry^.HistoryHash <> state.HistoryHash) or (entry^.Rule50 <> board.Rule50) or
@@ -268,7 +315,7 @@ procedure StoreScore(const board: TBoard; depth, ply, alpha, beta, score: intege
 var index: SizeUInt; entry: ^TAtomicMoveEntry;
 begin
   if (state.MoveTable = nil) or (state.Net = nil) or (depth <= 0) then Exit;
-  index := SizeUInt(QWord(board.Key) and state.MoveTable^.Mask);
+  index := AtomicTTSelectIndex(state.MoveTable, board.Key);
   entry := @state.MoveTable^.Entries[index];
   if entry^.Key <> board.Key then begin entry^.Key := board.Key; entry^.Move := 0; end;
   entry^.HistoryHash := state.HistoryHash;

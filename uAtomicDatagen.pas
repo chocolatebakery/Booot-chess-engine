@@ -20,6 +20,7 @@ type
     Games, Threads, Depth, RandomPlies, MaxPlies: integer;
     Nodes: Int64;
     Seed: Cardinal;
+    UseBoootSearch: boolean;
   end;
   TKeys = array of Int64;
   TWorker = class(TThread)
@@ -119,9 +120,10 @@ end;
 
 procedure TWorker.WriteGame(var output: TextFile; gameId: integer; table: PAtomicMoveTable);
 var board: TBoard; undo: TAtomicUndo; keys: TKeys; historyLength, ply, count, move,
-    depth, bestMove, score, i: integer; moves: TMoveList; outcome: TAtomicOutcome;
+    depth, bestMove, score, i, completedDepth: integer; moves: TMoveList; outcome: TAtomicOutcome;
     resultAtDepth: TAtomicSearchResult; rng, gameSeed: Cardinal; nodesUsed, remaining: Int64;
     completed: boolean; moveList, samples: TStringList; resultText, termination, line: string;
+    quietHistory: TAtomicQuietHistory;
 begin
   gameSeed := FSettings.Seed xor Cardinal((QWord(gameId) * 2654435761) and $FFFFFFFF);
   if gameSeed = 0 then gameSeed := 1;
@@ -148,19 +150,29 @@ begin
         bestMove := 0;
         score := 0;
         completed := false;
+        completedDepth := 0;
         nodesUsed := 0;
+        if FSettings.UseBoootSearch then FillChar(quietHistory, SizeOf(quietHistory), 0);
         for depth := 1 to FSettings.Depth do
         begin
           remaining := FSettings.Nodes - nodesUsed;
           if remaining <= 0 then Break;
-          resultAtDepth := AtomicAdvancedSearch(board, depth, remaining,
-            Slice(keys, historyLength), nil, nil, FNet, nil, nil, false, [], true, true, table);
+          if FSettings.UseBoootSearch then
+            resultAtDepth := AtomicAdvancedSearch(board, depth, remaining,
+              Slice(keys, historyLength), nil, nil, FNet, nil, nil, false, [], true, true, table,
+              AtomicCaptureVictimWeightDefault, -AtomicMateScore - 1, true, nil,
+              true, @quietHistory, false, nil, false, nil, false, false, false,
+              nil, nil, false, AtomicMateScore + 1, true)
+          else
+            resultAtDepth := AtomicAdvancedSearch(board, depth, remaining,
+              Slice(keys, historyLength), nil, nil, FNet, nil, nil, false, [], true, true, table);
           Inc(nodesUsed, resultAtDepth.Nodes);
           if bestMove = 0 then bestMove := resultAtDepth.Move;
           if not resultAtDepth.Complete then Break;
           bestMove := resultAtDepth.Move;
           score := resultAtDepth.Score;
           completed := true;
+          completedDepth := depth;
         end;
         if bestMove = 0 then raise Exception.Create('search returned no move in a nonterminal position');
         move := bestMove;
@@ -169,7 +181,8 @@ begin
           // Store scores from White's perspective, once, before the move.
           if board.SideToMove = Black then score := -score;
           samples.Add('{"ply":' + IntToStr(ply) + ',"fen":' + JsonString(ToFen(board)) +
-            ',"score_white":' + IntToStr(score) + '}');
+            ',"score_white":' + IntToStr(score) + ',"depth":' + IntToStr(completedDepth) +
+            ',"nodes_used":' + IntToStr(nodesUsed) + '}');
         end;
       end;
       moveList.Add(JsonString(StringMove(move)));
@@ -207,9 +220,10 @@ begin
 end;
 
 procedure TWorker.Execute;
-var output: TextFile; partialName, finalName: string; gameId: integer; table: PAtomicMoveTable;
+var output: TextFile; partialName, finalName, searchModeName: string; gameId: integer; table: PAtomicMoveTable;
 begin
   try
+    if FSettings.UseBoootSearch then searchModeName := 'booot' else searchModeName := 'legacy';
     partialName := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.partial', [FId]);
     finalName := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.jsonl', [FId]);
     table := AtomicTTCreateBytes(QWord(AtomicMoveTableSize) * SizeOf(TAtomicMoveEntry));
@@ -221,7 +235,9 @@ begin
           ',"threads":', FSettings.Threads, ',"games":', FSettings.Games,
           ',"seed":', FSettings.Seed, ',"nodes":', FSettings.Nodes,
           ',"depth":', FSettings.Depth, ',"random_plies":', FSettings.RandomPlies,
-          ',"max_plies":', FSettings.MaxPlies, ',"net":', JsonString(FSettings.NetFile), '}');
+          ',"max_plies":', FSettings.MaxPlies, ',"search_mode":',
+          JsonString(searchModeName),
+          ',"net":', JsonString(FSettings.NetFile), '}');
         gameId := FId;
         while gameId < FSettings.Games do
         begin
@@ -253,6 +269,7 @@ begin
   settings.MaxPlies := 300;
   settings.Nodes := 1000;
   settings.Seed := 20261205;
+  settings.UseBoootSearch := false;
   try
     i := 1;
     while i <= ParamCount do
@@ -260,7 +277,7 @@ begin
       arg := ParamStr(i);
       if (arg = '--help') or (arg = '-h') then
       begin
-        Writeln('booot_atomic_datagen --net FILE --output DIR [--games N --threads N --nodes N --depth N --random-plies N --max-plies N --seed N]');
+        Writeln('booot_atomic_datagen --net FILE --output DIR [--games N --threads N --nodes N --depth N --random-plies N --max-plies N --seed N --search-mode legacy|booot]');
         Exit;
       end;
       if i = ParamCount then raise Exception.Create('missing value for ' + arg);
@@ -274,6 +291,11 @@ begin
       else if arg = '--depth' then settings.Depth := StrToInt(value)
       else if arg = '--random-plies' then settings.RandomPlies := StrToInt(value)
       else if arg = '--max-plies' then settings.MaxPlies := StrToInt(value)
+      else if arg = '--search-mode' then
+      begin
+        if (value <> 'legacy') and (value <> 'booot') then raise Exception.Create('search-mode must be legacy or booot');
+        settings.UseBoootSearch := value = 'booot';
+      end
       else if arg = '--seed' then
       begin
         if (StrToInt64(value) < 0) or (StrToInt64(value) > High(Cardinal)) then
