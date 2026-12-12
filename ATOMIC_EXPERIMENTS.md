@@ -224,3 +224,21 @@ also checked against Fairy. Local match files and analysis tools are outside
 this engine repository. After both matches, the UCI default was changed to
 `BoootLMR=true`; the existing datagen search does not enable LMR and is
 unchanged. The tested executable remains preserved separately.
+
+## Experimental Booot improving for LMR
+
+`BoootImproving` defaults to false and only applies with advanced search,
+`LMR=true` and `BoootLMR=true`. It compares the side-to-move static
+evaluation with that two plies earlier and uses the original non-improving
+LMR table where applicable. As in Booot, check uses a negative-infinity
+sentinel; Atomic uses its own NNUE without Booot's ScaleEval and keeps its
+conservative LMR eligibility and re-search. The option incurs extra static
+evaluations and does not implement the complete original LMR.
+
+Both 4,096-cell tables were compared with the original, non-improving
+reductions and TT mode isolation exercised, and the disabled UCI option
+matched the preserved executable in move, score and node count in a small
+depth-6 sample. Threaded searches, node limits and Atomic positions were
+also checked. A local paired match is prepared with this option on and off;
+four integration games verified the settings but do not measure playing
+strength. The datagen path remains unchanged.

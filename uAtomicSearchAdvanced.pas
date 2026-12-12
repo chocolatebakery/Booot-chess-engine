@@ -23,7 +23,7 @@ type
     Network: PAtomicNetwork;
     Score, Depth, Rule50: integer;
     Bound: byte; // 0 empty, 1 exact, 2 lower, 3 upper
-    Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty, BoootContinuationUpdates, CounterMoves, CaptureHistory, RootCaptureHistory, BoootLMR: boolean;
+    Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty, BoootContinuationUpdates, CounterMoves, CaptureHistory, RootCaptureHistory, BoootLMR, BoootImproving: boolean;
   end;
   TAtomicMoveTable = record
     Entries: array of TAtomicMoveEntry;
@@ -31,7 +31,7 @@ type
   end;
   PAtomicMoveTable = ^TAtomicMoveTable;
   TAtomicLMRStats = record
-    Reduced, Researched, ChecksExcluded, TotalReduction, MaxReduction: Int64;
+    Reduced, Researched, ChecksExcluded, TotalReduction, MaxReduction, NonImprovingReduced: Int64;
   end;
   PAtomicLMRStats = ^TAtomicLMRStats;
   TAtomicQuietHistory = array[-King..King, 0..63] of SmallInt;
@@ -49,7 +49,7 @@ function AtomicCounterMove(const counters: TAtomicCounterMoves;
   const context: TAtomicMoveContext): integer;
 procedure AtomicRememberCounterMove(var counters: TAtomicCounterMoves;
   const context: TAtomicMoveContext; move: integer);
-function AtomicBoootLMRReduction(depth, moveNumber: integer): integer;
+function AtomicBoootLMRReduction(depth, moveNumber: integer; improving: boolean = true): integer;
 
 // Reorder an existing list of legal Atomic moves; never generate or discard moves.
 procedure AtomicPhasedOrderMoves(var board: TBoard; var moves: TMoveList; count: integer;
@@ -76,21 +76,21 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   captureHistory: PAtomicCaptureHistory = nil;
   useRootCaptureHistory: boolean = false;
   rootBeta: integer = AtomicMateScore + 1;
-  useBoootLMR: boolean = false): TAtomicSearchResult;
+  useBoootLMR: boolean = false; useBoootImproving: boolean = false): TAtomicSearchResult;
 
 implementation
 
 uses uAtomicBoard, uAtomicSee, uBitBoards;
 
-var BoootLMRTable: array[1..64, 1..64] of byte;
+var BoootLMRTable: array[boolean, 1..64, 1..64] of byte;
 
-function AtomicBoootLMRReduction(depth, moveNumber: integer): integer;
+function AtomicBoootLMRReduction(depth, moveNumber: integer; improving: boolean): integer;
 begin
   if depth < 1 then depth := 1;
   if depth > 64 then depth := 64;
   if moveNumber < 1 then moveNumber := 1;
   if moveNumber > 64 then moveNumber := 64;
-  Result := BoootLMRTable[depth, moveNumber];
+  Result := BoootLMRTable[improving, depth, moveNumber];
 end;
 
 function AtomicTTEntriesForBudget(bytes: QWord): SizeUInt;
@@ -166,7 +166,8 @@ type
     StopContext: Pointer;
     Net: PAtomicNetwork;
     Accumulators: array[0..AtomicSearchMaxPly] of TAtomicAccumulator;
-    UseQuiescence, UsePVS, UseLMR, UseQuietHistory, UseKillerMoves, UseBoootOrdering, UseBoootLMR: boolean;
+    UseQuiescence, UsePVS, UseLMR, UseQuietHistory, UseKillerMoves, UseBoootOrdering, UseBoootLMR, UseBoootImproving: boolean;
+    StaticEvaluations: array[0..AtomicSearchMaxPly] of integer;
     LMRStats: PAtomicLMRStats;
     MoveTable: PAtomicMoveTable;
     LocalQuietHistory: TAtomicQuietHistory;
@@ -245,6 +246,7 @@ begin
      (entry^.Network <> state.Net) or (entry^.Quiescence <> state.UseQuiescence) or
      (entry^.LMR <> state.UseLMR) or
      (entry^.BoootLMR <> state.UseBoootLMR) or
+     (entry^.BoootImproving <> state.UseBoootImproving) or
      (entry^.QuietHistory <> state.UseQuietHistory) or
      (entry^.KillerMoves <> state.UseKillerMoves) or
      (entry^.BoootOrdering <> state.UseBoootOrdering) or
@@ -277,6 +279,7 @@ begin
   entry^.Quiescence := state.UseQuiescence;
   entry^.LMR := state.UseLMR;
   entry^.BoootLMR := state.UseBoootLMR;
+  entry^.BoootImproving := state.UseBoootImproving;
   entry^.QuietHistory := state.UseQuietHistory;
   entry^.KillerMoves := state.UseKillerMoves;
   entry^.BoootOrdering := state.UseBoootOrdering;
@@ -460,7 +463,7 @@ function Search(var board: TBoard; depth, ply, alpha, beta: integer;
 var outcome: TAtomicOutcome; moves, oldQuiet, oldCaptures: TMoveList;
     count, i, j, move, value, searched, bestMove, originalAlpha, bonus,
     alphaMove, quietCount, captureCount, counterMove, reduction: integer;
-    inCheck, quiescence, reduceMove: boolean; undo: TAtomicUndo; previousHistoryHash: QWord;
+    inCheck, quiescence, reduceMove, improving: boolean; undo: TAtomicUndo; previousHistoryHash: QWord;
 begin
   if ((state.NodeLimit > 0) and (state.Nodes >= state.NodeLimit)) or
      (Assigned(state.Stop) and state.Stop(state.StopContext)) then
@@ -485,6 +488,18 @@ begin
 
   quiescence := depth <= 0;
   inCheck := AtomicInCheck(board.SideToMove, board);
+  improving := true;
+  if state.UseBoootImproving and not quiescence then
+  begin
+    // Match Booot's -infinity sentinel for an ancestor in check. Evaluations
+    // are always from the side to move; ply-2 is the same side.
+    state.StaticEvaluations[ply] := -AtomicMateScore - 1;
+    if not inCheck then
+      state.StaticEvaluations[ply] := StaticScore(board, ply, state);
+    if ply >= 2 then
+      improving := state.StaticEvaluations[ply] > state.StaticEvaluations[ply - 2]
+    else improving := false;
+  end;
   counterMove := 0;
   if (state.CounterMoves <> nil) and (ply > 0) and not inCheck and not quiescence then
     counterMove := AtomicCounterMove(state.CounterMoves^, state.Contexts[ply - 1]);
@@ -539,7 +554,7 @@ begin
     reduction := 0;
     if reduceMove then
     begin
-      if state.UseBoootLMR then reduction := AtomicBoootLMRReduction(depth, searched + 1)
+      if state.UseBoootLMR then reduction := AtomicBoootLMRReduction(depth, searched + 1, improving)
       else reduction := 1;
       if reduction > depth - 2 then reduction := depth - 2;
       reduceMove := reduction > 0;
@@ -551,6 +566,7 @@ begin
         if state.LMRStats <> nil then
         begin
           Inc(state.LMRStats^.Reduced);
+          if state.UseBoootImproving and not improving then Inc(state.LMRStats^.NonImprovingReduced);
           Inc(state.LMRStats^.TotalReduction, reduction);
           if reduction > state.LMRStats^.MaxReduction then state.LMRStats^.MaxReduction := reduction;
         end;
@@ -658,7 +674,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   continuation: PAtomicContinuationHistory; useBoootContinuationBonus,
   useContinuationCapturePenalty, useBoootContinuationUpdates: boolean;
   counterMoves: PAtomicCounterMoves; captureHistory: PAtomicCaptureHistory;
-  useRootCaptureHistory: boolean; rootBeta: integer; useBoootLMR: boolean): TAtomicSearchResult;
+  useRootCaptureHistory: boolean; rootBeta: integer; useBoootLMR, useBoootImproving: boolean): TAtomicSearchResult;
 var state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
     undo: TAtomicUndo; allowed: boolean;
@@ -679,6 +695,7 @@ begin
   state.UsePVS := usePVS;
   state.UseLMR := useLMR and usePVS;
   state.UseBoootLMR := useBoootLMR and state.UseLMR;
+  state.UseBoootImproving := useBoootImproving and state.UseBoootLMR;
   state.UseBoootOrdering := useBoootOrdering;
   state.Continuation := continuation;
   state.UseBoootContinuationBonus := (continuation <> nil) and useBoootContinuationBonus;
@@ -741,6 +758,12 @@ begin
       0, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts,
       AtomicInCheck(board.SideToMove, board), 0, state.CaptureHistory);
   if net <> nil then AtomicNNRefresh(net^, board, state.Accumulators[0]);
+  if state.UseBoootImproving then
+  begin
+    state.StaticEvaluations[0] := -AtomicMateScore - 1;
+    if not AtomicInCheck(board.SideToMove, board) then
+      state.StaticEvaluations[0] := StaticScore(board, 0, state);
+  end;
   Result.Move := moves[0].move;
   Result.Score := -AtomicMateScore - 1;
   state.History[state.HistoryLength] := AtomicRepetitionKey(board);
@@ -797,13 +820,17 @@ begin
 end;
 
 procedure InitBoootLMR;
-var depth, moveNumber: integer; factors: array[1..64] of real;
+var depth, moveNumber: integer; factors: array[1..64] of real; r: real;
 begin
   for depth := 1 to 64 do factors[depth] := 21 * Ln(depth);
   for depth := 1 to 64 do
     for moveNumber := 1 to 64 do
-      // Original LMRReduction with improving=true; see uSearch.SearchInit.
-      BoootLMRTable[depth, moveNumber] := Trunc((factors[depth] * factors[moveNumber] + 250) / 1000);
+    begin
+      r := factors[depth] * factors[moveNumber] + 250;
+      BoootLMRTable[true, depth, moveNumber] := Trunc(r / 1000);
+      r := r + r / 3;
+      BoootLMRTable[false, depth, moveNumber] := Trunc(r / 1000);
+    end;
 end;
 
 initialization
