@@ -248,3 +248,16 @@ and 1,796 draws: approximately -3.05 Elo, with a paired bootstrap 95% interval
 of -7.03 to +1.00 Elo. The result is inconclusive; the option remains available
 and disabled by default for possible retesting with an independently trained
 network. The tested baseline executable and match artifacts are preserved.
+
+## Quiescence tactical-only ordering experiment
+
+The compile-time define `ATOMIC_Q_ORDER_TACTICAL`, disabled by default,
+filters quiet moves before quiescence ordering when not in check, after
+terminal detection has used the full legal list. Captures and promotions
+retain their relative order; check evasions are unchanged. This changes no
+quiescence pruning or rules. The two binaries agreed in move, score, nodes
+and depth in selected positions and UCI settings, and the variant passed
+independent quiescence tests. On 16 positions at depth 6, four paired runs
+showed 20.463 s for baseline and 20.417 s for the variant, with identical
+3,958,856 nodes. The roughly 0.22% timing difference is inconclusive; the
+experiment remains compile-time only. Match binaries remain preserved.

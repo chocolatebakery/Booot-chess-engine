@@ -509,6 +509,19 @@ begin
     Result := StaticScore(board, ply, state);
     if Result >= beta then Exit;
     if Result > alpha then alpha := Result;
+    {$IFDEF ATOMIC_Q_ORDER_TACTICAL}
+    // Terminal outcomes were already determined using the complete legal
+    // list. Quiet moves cannot be searched here, so exclude them before
+    // ordering; preserve the relative order of captures and promotions.
+    j := 0;
+    for i := 0 to count - 1 do
+      if (moves[i].move and CapPromoFlag) <> 0 then
+      begin
+        moves[j] := moves[i];
+        Inc(j);
+      end;
+    count := j;
+    {$ENDIF}
   end;
 
   if state.UseBoootOrdering then
