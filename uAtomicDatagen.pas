@@ -17,10 +17,10 @@ const
 type
   TSettings = record
     OutputDir, NetFile: string;
-    Games, Threads, Depth, RandomPlies, MaxPlies: integer;
+    Games, StartGame, Threads, Depth, RandomPlies, MaxPlies: integer;
     Nodes: Int64;
     Seed: Cardinal;
-    UseBoootSearch: boolean;
+    UseBoootSearch, UseGlobalSeeds: boolean;
   end;
   TKeys = array of Int64;
   TWorker = class(TThread)
@@ -125,8 +125,13 @@ var board: TBoard; undo: TAtomicUndo; keys: TKeys; historyLength, ply, count, mo
     completed: boolean; moveList, samples: TStringList; resultText, termination, line: string;
     quietHistory: TAtomicQuietHistory;
 begin
-  gameSeed := FSettings.Seed xor Cardinal((QWord(gameId) * 2654435761) and $FFFFFFFF);
-  if gameSeed = 0 then gameSeed := 1;
+  if FSettings.UseGlobalSeeds then
+    gameSeed := Cardinal(((QWord(FSettings.Seed) + QWord(gameId) * 2654435761) mod QWord($FFFFFFFF)) + 1)
+  else
+  begin
+    gameSeed := FSettings.Seed xor Cardinal((QWord(gameId) * 2654435761) and $FFFFFFFF);
+    if gameSeed = 0 then gameSeed := 1;
+  end;
   rng := gameSeed;
   FillChar(board, SizeOf(board), 0);
   SetBoard(StartFen, board);
@@ -220,10 +225,11 @@ begin
 end;
 
 procedure TWorker.Execute;
-var output: TextFile; partialName, finalName, searchModeName: string; gameId: integer; table: PAtomicMoveTable;
+var output: TextFile; partialName, finalName, searchModeName, seedScheme: string; gameId: Int64; table: PAtomicMoveTable;
 begin
   try
     if FSettings.UseBoootSearch then searchModeName := 'booot' else searchModeName := 'legacy';
+    if FSettings.UseGlobalSeeds then seedScheme := 'global-v2' else seedScheme := 'legacy-v1';
     partialName := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.partial', [FId]);
     finalName := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.jsonl', [FId]);
     table := AtomicTTCreateBytes(QWord(AtomicMoveTableSize) * SizeOf(TAtomicMoveEntry));
@@ -233,15 +239,16 @@ begin
       try
         Writeln(output, '{"type":"header","version":1,"worker":', FId,
           ',"threads":', FSettings.Threads, ',"games":', FSettings.Games,
+          ',"start_game":', FSettings.StartGame, ',"seed_scheme":', JsonString(seedScheme),
           ',"seed":', FSettings.Seed, ',"nodes":', FSettings.Nodes,
           ',"depth":', FSettings.Depth, ',"random_plies":', FSettings.RandomPlies,
           ',"max_plies":', FSettings.MaxPlies, ',"search_mode":',
           JsonString(searchModeName),
           ',"net":', JsonString(FSettings.NetFile), '}');
-        gameId := FId;
-        while gameId < FSettings.Games do
+        gameId := Int64(FSettings.StartGame) + FId;
+        while gameId < Int64(FSettings.StartGame) + FSettings.Games do
         begin
-          WriteGame(output, gameId, table);
+          WriteGame(output, integer(gameId), table);
           Inc(gameId, FSettings.Threads);
         end;
       finally
@@ -263,6 +270,7 @@ begin
   settings.OutputDir := '';
   settings.NetFile := '';
   settings.Games := 2;
+  settings.StartGame := 0;
   settings.Threads := 1;
   settings.Depth := 3;
   settings.RandomPlies := 8;
@@ -270,6 +278,7 @@ begin
   settings.Nodes := 1000;
   settings.Seed := 20261205;
   settings.UseBoootSearch := false;
+  settings.UseGlobalSeeds := false;
   try
     i := 1;
     while i <= ParamCount do
@@ -277,7 +286,7 @@ begin
       arg := ParamStr(i);
       if (arg = '--help') or (arg = '-h') then
       begin
-        Writeln('booot_atomic_datagen --net FILE --output DIR [--games N --threads N --nodes N --depth N --random-plies N --max-plies N --seed N --search-mode legacy|booot]');
+        Writeln('booot_atomic_datagen --net FILE --output DIR [--games N --start-game N --threads N --nodes N --depth N --random-plies N --max-plies N --seed N --seed-scheme legacy-v1|global-v2 --search-mode legacy|booot]');
         Exit;
       end;
       if i = ParamCount then raise Exception.Create('missing value for ' + arg);
@@ -286,6 +295,7 @@ begin
       if arg = '--net' then settings.NetFile := ExpandFileName(value)
       else if arg = '--output' then settings.OutputDir := ExpandFileName(value)
       else if arg = '--games' then settings.Games := StrToInt(value)
+      else if arg = '--start-game' then settings.StartGame := StrToInt(value)
       else if arg = '--threads' then settings.Threads := StrToInt(value)
       else if arg = '--nodes' then settings.Nodes := StrToInt64(value)
       else if arg = '--depth' then settings.Depth := StrToInt(value)
@@ -295,6 +305,11 @@ begin
       begin
         if (value <> 'legacy') and (value <> 'booot') then raise Exception.Create('search-mode must be legacy or booot');
         settings.UseBoootSearch := value = 'booot';
+      end
+      else if arg = '--seed-scheme' then
+      begin
+        if (value <> 'legacy-v1') and (value <> 'global-v2') then raise Exception.Create('seed-scheme must be legacy-v1 or global-v2');
+        settings.UseGlobalSeeds := value = 'global-v2';
       end
       else if arg = '--seed' then
       begin
@@ -306,7 +321,9 @@ begin
       Inc(i);
     end;
     if (settings.OutputDir = '') or (settings.NetFile = '') then raise Exception.Create('--net and --output are required');
-    if (settings.Games < 1) or (settings.Threads < 1) or (settings.Threads > settings.Games) or
+    if (settings.Games < 1) or (settings.StartGame < 0) or
+       (Int64(settings.StartGame) + settings.Games > High(integer)) or
+       (settings.Threads < 1) or (settings.Threads > settings.Games) or
        (settings.Threads > 256) or (settings.Nodes < 1) or (settings.Depth < 1) or
        (settings.Depth > AtomicSearchMaxPly) or (settings.RandomPlies < 0) or
        (settings.MaxPlies < 1) or (settings.MaxPlies > AtomicSearchMaxHistory - AtomicSearchMaxPly - 2) or
