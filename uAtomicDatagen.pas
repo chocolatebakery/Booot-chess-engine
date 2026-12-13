@@ -9,7 +9,7 @@ procedure AtomicDatagenMain;
 implementation
 
 uses Classes, SysUtils, uBoard, uBitBoards, uAtomicBoard, uAtomicOutcome,
-  uAtomicNNUE, uAtomicSearch, uAtomicSearchAdvanced;
+  uAtomicNNUE, uAtomicSearch, uAtomicSearchAdvanced, uAtomicBullet;
 
 const
   StartFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -18,9 +18,11 @@ type
   TSettings = record
     OutputDir, NetFile: string;
     Games, StartGame, Threads, Depth, RandomPlies, MaxPlies: integer;
-    Nodes: Int64;
+    OpeningLimit, OpeningAttempts: integer;
+    Nodes, SoftNodes, OpeningNodes: Int64;
     Seed: Cardinal;
-    UseBoootSearch, UseGlobalSeeds: boolean;
+    UseBoootSearch, UseGlobalSeeds, RandomPliesJitter, FilterNoisy: boolean;
+    WriteJson, WriteBullet, SplitByGame: boolean;
   end;
   TKeys = array of Int64;
   TWorker = class(TThread)
@@ -29,7 +31,9 @@ type
     FSettings: TSettings;
     FNet: PAtomicNetwork;
     FError: string;
-    procedure WriteGame(var output: TextFile; gameId: integer; table: PAtomicMoveTable);
+    FResults: array[0..3] of Int64;
+    FPositionCount, FRejectedOpenings: Int64;
+    procedure WriteGame(var output: TextFile; binary: TFileStream; gameId: integer; table: PAtomicMoveTable);
   protected
     procedure Execute; override;
   public
@@ -118,12 +122,13 @@ begin
   FNet := net;
 end;
 
-procedure TWorker.WriteGame(var output: TextFile; gameId: integer; table: PAtomicMoveTable);
+procedure TWorker.WriteGame(var output: TextFile; binary: TFileStream; gameId: integer; table: PAtomicMoveTable);
 var board: TBoard; undo: TAtomicUndo; keys: TKeys; historyLength, ply, count, move,
-    depth, bestMove, score, i, completedDepth: integer; moves: TMoveList; outcome: TAtomicOutcome;
+    depth, bestMove, score, i, completedDepth, openingPlies, bulletCount, attempt, openingScore, openingDepth: integer;
+    moves: TMoveList; outcome: TAtomicOutcome; whiteResult: Byte;
     resultAtDepth: TAtomicSearchResult; rng, gameSeed: Cardinal; nodesUsed, remaining: Int64;
-    completed: boolean; moveList, samples: TStringList; resultText, termination, line: string;
-    quietHistory: TAtomicQuietHistory;
+    completed, openingAccepted: boolean; moveList, samples: TStringList; resultText, termination, line: string;
+    quietHistory: TAtomicQuietHistory; bulletSamples: array of TAtomicBulletRecord;
 begin
   if FSettings.UseGlobalSeeds then
     gameSeed := Cardinal(((QWord(FSettings.Seed) + QWord(gameId) * 2654435761) mod QWord($FFFFFFFF)) + 1)
@@ -133,6 +138,11 @@ begin
     if gameSeed = 0 then gameSeed := 1;
   end;
   rng := gameSeed;
+  openingPlies := FSettings.RandomPlies;
+  openingScore := 0;
+  openingDepth := 0;
+  if FSettings.RandomPliesJitter and (FSettings.OpeningLimit < 0) then
+    Inc(openingPlies, NextRandom(rng) and 1);
   FillChar(board, SizeOf(board), 0);
   SetBoard(StartFen, board);
   AtomicRefresh(board);
@@ -141,14 +151,80 @@ begin
   historyLength := 0;
   moveList := TStringList.Create;
   samples := TStringList.Create;
+  bulletCount := 0;
+  if FSettings.WriteBullet then SetLength(bulletSamples, FSettings.MaxPlies);
   try
     ply := 0;
+    if FSettings.OpeningLimit >= 0 then
+    begin
+      openingAccepted := false;
+      for attempt := 1 to FSettings.OpeningAttempts do
+      begin
+        FillChar(board, SizeOf(board), 0);
+        SetBoard(StartFen, board);
+        AtomicRefresh(board);
+        AtomicTTClear(table);
+        historyLength := 0;
+        ply := 0;
+        moveList.Clear;
+        openingPlies := FSettings.RandomPlies;
+        if FSettings.RandomPliesJitter then Inc(openingPlies, NextRandom(rng) and 1);
+        while ply < openingPlies do
+        begin
+          outcome := AtomicOutcomeWithLegalMoves(board, true, Slice(keys, historyLength), moves, count);
+          if outcome <> aoOngoing then Break;
+          move := moves[NextRandom(rng) mod Cardinal(count)].move;
+          if FSettings.WriteJson then moveList.Add(JsonString(StringMove(move)));
+          keys[historyLength] := AtomicRepetitionKey(board);
+          Inc(historyLength);
+          AtomicMakeMove(move, board, undo);
+          Inc(ply);
+        end;
+        if ply <> openingPlies then Continue;
+        outcome := AtomicOutcomeWithLegalMoves(board, true, Slice(keys, historyLength), moves, count);
+        if outcome <> aoOngoing then Continue;
+        nodesUsed := 0;
+        completed := false;
+        completedDepth := 0;
+        score := 0;
+        FillChar(quietHistory, SizeOf(quietHistory), 0);
+        for depth := 1 to FSettings.Depth do
+        begin
+          remaining := FSettings.OpeningNodes - nodesUsed;
+          if remaining <= 0 then Break;
+          if FSettings.UseBoootSearch then
+            resultAtDepth := AtomicAdvancedSearch(board, depth, remaining,
+              Slice(keys, historyLength), nil, nil, FNet, nil, nil, false, [], true, true, table,
+              AtomicCaptureVictimWeightDefault, -AtomicMateScore - 1, true, nil,
+              true, @quietHistory, false, nil, false, nil, false, false, false,
+              nil, nil, false, AtomicMateScore + 1, true)
+          else
+            resultAtDepth := AtomicAdvancedSearch(board, depth, remaining,
+              Slice(keys, historyLength), nil, nil, FNet, nil, nil, false, [], true, true, table);
+          Inc(nodesUsed, resultAtDepth.Nodes);
+          if not resultAtDepth.Complete then Break;
+          score := resultAtDepth.Score;
+          completed := true;
+          completedDepth := depth;
+        end;
+        if completed and (Abs(score) <= FSettings.OpeningLimit) then
+        begin
+          openingScore := score;
+          openingDepth := completedDepth;
+          openingAccepted := true;
+          AtomicTTClear(table);
+          Break;
+        end;
+      end;
+      if not openingAccepted then raise Exception.Create('could not find an opening within the verification limit');
+      Inc(FRejectedOpenings, attempt - 1);
+    end;
     while true do
     begin
       outcome := AtomicOutcomeWithLegalMoves(board, true, Slice(keys, historyLength), moves, count);
       if outcome <> aoOngoing then Break;
       if ply >= FSettings.MaxPlies then Break;
-      if ply < FSettings.RandomPlies then
+      if ply < openingPlies then
         move := moves[NextRandom(rng) mod Cardinal(count)].move
       else
       begin
@@ -160,6 +236,7 @@ begin
         if FSettings.UseBoootSearch then FillChar(quietHistory, SizeOf(quietHistory), 0);
         for depth := 1 to FSettings.Depth do
         begin
+          if completed and (nodesUsed >= FSettings.SoftNodes) then Break;
           remaining := FSettings.Nodes - nodesUsed;
           if remaining <= 0 then Break;
           if FSettings.UseBoootSearch then
@@ -181,16 +258,24 @@ begin
         end;
         if bestMove = 0 then raise Exception.Create('search returned no move in a nonterminal position');
         move := bestMove;
-        if completed then
+        if completed and (not FSettings.FilterNoisy or ((move and CapPromoFlag) = 0)) then
         begin
-          // Store scores from White's perspective, once, before the move.
-          if board.SideToMove = Black then score := -score;
-          samples.Add('{"ply":' + IntToStr(ply) + ',"fen":' + JsonString(ToFen(board)) +
-            ',"score_white":' + IntToStr(score) + ',"depth":' + IntToStr(completedDepth) +
-            ',"nodes_used":' + IntToStr(nodesUsed) + '}');
+          if FSettings.WriteBullet then
+          begin
+            AtomicPackBullet(board, score, bulletSamples[bulletCount]);
+            Inc(bulletCount);
+          end;
+          if FSettings.WriteJson then
+          begin
+            // JSON stores scores from White's perspective, exactly once.
+            if board.SideToMove = Black then score := -score;
+            samples.Add('{"ply":' + IntToStr(ply) + ',"fen":' + JsonString(ToFen(board)) +
+              ',"score_white":' + IntToStr(score) + ',"depth":' + IntToStr(completedDepth) +
+              ',"nodes_used":' + IntToStr(nodesUsed) + '}');
+          end;
         end;
       end;
-      moveList.Add(JsonString(StringMove(move)));
+      if FSettings.WriteJson then moveList.Add(JsonString(StringMove(move)));
       keys[historyLength] := AtomicRepetitionKey(board);
       Inc(historyLength);
       AtomicMakeMove(move, board, undo);
@@ -208,8 +293,26 @@ begin
           resultText := '1/2-1/2';
       end;
     end;
-    if resultText = '*' then samples.Clear;
+    if resultText = '*' then begin samples.Clear; bulletCount := 0; end;
+    if resultText = '1-0' then Inc(FResults[0])
+    else if resultText = '0-1' then Inc(FResults[1])
+    else if resultText = '1/2-1/2' then Inc(FResults[2])
+    else Inc(FResults[3]);
+    if FSettings.WriteBullet then Inc(FPositionCount, bulletCount)
+    else Inc(FPositionCount, samples.Count);
+    if FSettings.WriteBullet and (bulletCount > 0) then
+    begin
+      if resultText = '1-0' then whiteResult := 2
+      else if resultText = '0-1' then whiteResult := 0
+      else whiteResult := 1;
+      for i := 0 to bulletCount - 1 do AtomicBulletSetResult(bulletSamples[i], whiteResult);
+      binary.WriteBuffer(bulletSamples[0], bulletCount * SizeOf(TAtomicBulletRecord));
+    end;
+    if FSettings.WriteJson then
+    begin
     line := '{"type":"game","id":' + IntToStr(gameId) + ',"seed":' + IntToStr(gameSeed) +
+      ',"opening_plies":' + IntToStr(openingPlies) +
+      ',"opening_score_stm":' + IntToStr(openingScore) + ',"opening_depth":' + IntToStr(openingDepth) +
       ',"result":' + JsonString(resultText) + ',"termination":' + JsonString(termination) + ',"moves":[';
     for i := 0 to moveList.Count - 1 do
     begin if i > 0 then line := line + ','; line := line + moveList[i]; end;
@@ -218,6 +321,7 @@ begin
     begin if i > 0 then line := line + ','; line := line + samples[i]; end;
     Writeln(output, line + ']}');
     Flush(output);
+    end;
   finally
     samples.Free;
     moveList.Free;
@@ -225,39 +329,92 @@ begin
 end;
 
 procedure TWorker.Execute;
-var output: TextFile; partialName, finalName, searchModeName, seedScheme: string; gameId: Int64; table: PAtomicMoveTable;
+var output, stats: TextFile; partialName, finalName, binaryPartial, binaryFinal, validationPartial, validationFinal,
+    statsPartial, statsFinal, searchModeName, seedScheme: string;
+    gameId: Int64; table: PAtomicMoveTable; binary, validationBinary, targetBinary: TFileStream;
 begin
   try
     if FSettings.UseBoootSearch then searchModeName := 'booot' else searchModeName := 'legacy';
     if FSettings.UseGlobalSeeds then seedScheme := 'global-v2' else seedScheme := 'legacy-v1';
     partialName := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.partial', [FId]);
     finalName := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.jsonl', [FId]);
+    if FSettings.SplitByGame then
+    begin
+      binaryPartial := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d-train.bin.partial', [FId]);
+      binaryFinal := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d-train.bin', [FId]);
+    end
+    else
+    begin
+      binaryPartial := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.bin.partial', [FId]);
+      binaryFinal := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.bin', [FId]);
+    end;
+    validationPartial := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d-validation.bin.partial', [FId]);
+    validationFinal := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d-validation.bin', [FId]);
+    statsPartial := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d-stats.partial', [FId]);
+    statsFinal := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d-stats.json', [FId]);
     table := AtomicTTCreateBytes(QWord(AtomicMoveTableSize) * SizeOf(TAtomicMoveEntry));
     try
-      AssignFile(output, partialName);
-      Rewrite(output);
+      binary := nil;
+      validationBinary := nil;
+      if FSettings.WriteBullet then binary := TFileStream.Create(binaryPartial, fmCreate);
       try
+        if FSettings.WriteBullet and FSettings.SplitByGame then
+          validationBinary := TFileStream.Create(validationPartial, fmCreate);
+        if FSettings.WriteJson then
+        begin
+        AssignFile(output, partialName);
+        Rewrite(output);
         Writeln(output, '{"type":"header","version":1,"worker":', FId,
           ',"threads":', FSettings.Threads, ',"games":', FSettings.Games,
           ',"start_game":', FSettings.StartGame, ',"seed_scheme":', JsonString(seedScheme),
           ',"seed":', FSettings.Seed, ',"nodes":', FSettings.Nodes,
+          ',"soft_nodes":', FSettings.SoftNodes,
           ',"depth":', FSettings.Depth, ',"random_plies":', FSettings.RandomPlies,
+          ',"random_plies_jitter":', Ord(FSettings.RandomPliesJitter),
+          ',"filter_noisy":', Ord(FSettings.FilterNoisy),
+          ',"split_by_game":', Ord(FSettings.SplitByGame),
+          ',"opening_limit":', FSettings.OpeningLimit,
+          ',"opening_nodes":', FSettings.OpeningNodes,
+          ',"opening_attempts":', FSettings.OpeningAttempts,
           ',"max_plies":', FSettings.MaxPlies, ',"search_mode":',
           JsonString(searchModeName),
           ',"net":', JsonString(FSettings.NetFile), '}');
+        end;
+        try
         gameId := Int64(FSettings.StartGame) + FId;
         while gameId < Int64(FSettings.StartGame) + FSettings.Games do
         begin
-          WriteGame(output, integer(gameId), table);
+          targetBinary := binary;
+          if FSettings.SplitByGame and (gameId mod 10 = 0) then targetBinary := validationBinary;
+          WriteGame(output, targetBinary, integer(gameId), table);
           Inc(gameId, FSettings.Threads);
         end;
+        finally
+          if FSettings.WriteJson then CloseFile(output);
+        end;
       finally
-        CloseFile(output);
+        validationBinary.Free;
+        binary.Free;
       end;
     finally
       AtomicTTFree(table);
     end;
-    if not RenameFile(partialName, finalName) then raise Exception.Create('cannot finalize shard ' + finalName);
+    if FSettings.WriteJson and not RenameFile(partialName, finalName) then
+      raise Exception.Create('cannot finalize shard ' + finalName);
+    if FSettings.WriteBullet and not RenameFile(binaryPartial, binaryFinal) then
+      raise Exception.Create('cannot finalize shard ' + binaryFinal);
+    if FSettings.WriteBullet and FSettings.SplitByGame and not RenameFile(validationPartial, validationFinal) then
+      raise Exception.Create('cannot finalize shard ' + validationFinal);
+    AssignFile(stats, statsPartial);
+    Rewrite(stats);
+    try
+      Writeln(stats, '{"worker":', FId, ',"white_wins":', FResults[0],
+        ',"black_wins":', FResults[1], ',"draws":', FResults[2], ',"truncated":', FResults[3],
+        ',"positions":', FPositionCount, ',"rejected_openings":', FRejectedOpenings, '}');
+    finally
+      CloseFile(stats);
+    end;
+    if not RenameFile(statsPartial, statsFinal) then raise Exception.Create('cannot finalize stats ' + statsFinal);
   except
     on e: Exception do FError := e.ClassName + ': ' + e.Message;
   end;
@@ -265,7 +422,8 @@ end;
 
 procedure AtomicDatagenMain;
 var settings: TSettings; net: PAtomicNetwork; workers: array of TWorker;
-    i: integer; arg, value, error, partialName, finalName: string; failed: boolean;
+    i: integer; arg, value, error, partialName, finalName, binaryPartial, binaryFinal,
+    trainPartial, trainFinal, validationPartial, validationFinal, statsPartial, statsFinal: string; failed: boolean;
 begin
   settings.OutputDir := '';
   settings.NetFile := '';
@@ -276,9 +434,18 @@ begin
   settings.RandomPlies := 8;
   settings.MaxPlies := 300;
   settings.Nodes := 1000;
+  settings.SoftNodes := 0;
+  settings.OpeningLimit := -1;
+  settings.OpeningNodes := 20000;
+  settings.OpeningAttempts := 100;
   settings.Seed := 20261205;
   settings.UseBoootSearch := false;
   settings.UseGlobalSeeds := false;
+  settings.RandomPliesJitter := false;
+  settings.FilterNoisy := false;
+  settings.WriteJson := true;
+  settings.WriteBullet := false;
+  settings.SplitByGame := false;
   try
     i := 1;
     while i <= ParamCount do
@@ -286,7 +453,7 @@ begin
       arg := ParamStr(i);
       if (arg = '--help') or (arg = '-h') then
       begin
-        Writeln('booot_atomic_datagen --net FILE --output DIR [--games N --start-game N --threads N --nodes N --depth N --random-plies N --max-plies N --seed N --seed-scheme legacy-v1|global-v2 --search-mode legacy|booot]');
+        Writeln('booot_atomic_datagen --net FILE --output DIR [--games N --start-game N --threads N --nodes N --soft-nodes N --depth N --random-plies N --random-plies-jitter true|false --opening-limit N --opening-nodes N --opening-attempts N --filter-noisy true|false --format jsonl|bullet|both --split-by-game true|false --max-plies N --seed N --seed-scheme legacy-v1|global-v2 --search-mode legacy|booot]');
         Exit;
       end;
       if i = ParamCount then raise Exception.Create('missing value for ' + arg);
@@ -298,9 +465,35 @@ begin
       else if arg = '--start-game' then settings.StartGame := StrToInt(value)
       else if arg = '--threads' then settings.Threads := StrToInt(value)
       else if arg = '--nodes' then settings.Nodes := StrToInt64(value)
+      else if arg = '--soft-nodes' then settings.SoftNodes := StrToInt64(value)
+      else if arg = '--opening-limit' then settings.OpeningLimit := StrToInt(value)
+      else if arg = '--opening-nodes' then settings.OpeningNodes := StrToInt64(value)
+      else if arg = '--opening-attempts' then settings.OpeningAttempts := StrToInt(value)
       else if arg = '--depth' then settings.Depth := StrToInt(value)
       else if arg = '--random-plies' then settings.RandomPlies := StrToInt(value)
       else if arg = '--max-plies' then settings.MaxPlies := StrToInt(value)
+      else if arg = '--random-plies-jitter' then
+      begin
+        if (value <> 'true') and (value <> 'false') then raise Exception.Create('random-plies-jitter must be true or false');
+        settings.RandomPliesJitter := value = 'true';
+      end
+      else if arg = '--filter-noisy' then
+      begin
+        if (value <> 'true') and (value <> 'false') then raise Exception.Create('filter-noisy must be true or false');
+        settings.FilterNoisy := value = 'true';
+      end
+      else if arg = '--split-by-game' then
+      begin
+        if (value <> 'true') and (value <> 'false') then raise Exception.Create('split-by-game must be true or false');
+        settings.SplitByGame := value = 'true';
+      end
+      else if arg = '--format' then
+      begin
+        if (value <> 'jsonl') and (value <> 'bullet') and (value <> 'both') then
+          raise Exception.Create('format must be jsonl, bullet or both');
+        settings.WriteJson := value <> 'bullet';
+        settings.WriteBullet := value <> 'jsonl';
+      end
       else if arg = '--search-mode' then
       begin
         if (value <> 'legacy') and (value <> 'booot') then raise Exception.Create('search-mode must be legacy or booot');
@@ -321,19 +514,32 @@ begin
       Inc(i);
     end;
     if (settings.OutputDir = '') or (settings.NetFile = '') then raise Exception.Create('--net and --output are required');
+    if settings.SoftNodes = 0 then settings.SoftNodes := settings.Nodes;
     if (settings.Games < 1) or (settings.StartGame < 0) or
        (Int64(settings.StartGame) + settings.Games > High(integer)) or
        (settings.Threads < 1) or (settings.Threads > settings.Games) or
-       (settings.Threads > 256) or (settings.Nodes < 1) or (settings.Depth < 1) or
+       (settings.Threads > 256) or (settings.Nodes < 1) or (settings.SoftNodes < 1) or
+       (settings.SoftNodes > settings.Nodes) or (settings.OpeningLimit < -1) or
+       (settings.OpeningNodes < 1) or (settings.OpeningAttempts < 1) or (settings.Depth < 1) or
        (settings.Depth > AtomicSearchMaxPly) or (settings.RandomPlies < 0) or
        (settings.MaxPlies < 1) or (settings.MaxPlies > AtomicSearchMaxHistory - AtomicSearchMaxPly - 2) or
-       (settings.RandomPlies > settings.MaxPlies) then raise Exception.Create('invalid limits');
+       (settings.RandomPlies + Ord(settings.RandomPliesJitter) > settings.MaxPlies) then raise Exception.Create('invalid limits');
     if not ForceDirectories(settings.OutputDir) then raise Exception.Create('cannot create output directory');
     for i := 0 to settings.Threads - 1 do
     begin
       partialName := IncludeTrailingPathDelimiter(settings.OutputDir) + Format('worker-%.4d.partial', [i]);
       finalName := IncludeTrailingPathDelimiter(settings.OutputDir) + Format('worker-%.4d.jsonl', [i]);
-      if FileExists(partialName) or FileExists(finalName) then
+      binaryPartial := IncludeTrailingPathDelimiter(settings.OutputDir) + Format('worker-%.4d.bin.partial', [i]);
+      binaryFinal := IncludeTrailingPathDelimiter(settings.OutputDir) + Format('worker-%.4d.bin', [i]);
+      trainPartial := IncludeTrailingPathDelimiter(settings.OutputDir) + Format('worker-%.4d-train.bin.partial', [i]);
+      trainFinal := IncludeTrailingPathDelimiter(settings.OutputDir) + Format('worker-%.4d-train.bin', [i]);
+      validationPartial := IncludeTrailingPathDelimiter(settings.OutputDir) + Format('worker-%.4d-validation.bin.partial', [i]);
+      validationFinal := IncludeTrailingPathDelimiter(settings.OutputDir) + Format('worker-%.4d-validation.bin', [i]);
+      statsPartial := IncludeTrailingPathDelimiter(settings.OutputDir) + Format('worker-%.4d-stats.partial', [i]);
+      statsFinal := IncludeTrailingPathDelimiter(settings.OutputDir) + Format('worker-%.4d-stats.json', [i]);
+      if FileExists(partialName) or FileExists(finalName) or FileExists(binaryPartial) or FileExists(binaryFinal) or
+         FileExists(trainPartial) or FileExists(trainFinal) or FileExists(validationPartial) or FileExists(validationFinal) or
+         FileExists(statsPartial) or FileExists(statsFinal) then
         raise Exception.Create('output shard already exists: ' + finalName);
     end;
     New(net);
