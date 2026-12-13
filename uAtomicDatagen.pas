@@ -11,6 +11,11 @@ implementation
 uses Classes, SysUtils, uBoard, uBitBoards, uAtomicBoard, uAtomicOutcome,
   uAtomicNNUE, uAtomicSearch, uAtomicSearchAdvanced, uAtomicBullet;
 
+{$IFDEF MSWINDOWS}
+function BCryptGenRandom(algorithm, buffer: Pointer; length, flags: Cardinal): LongInt; stdcall;
+  external 'bcrypt.dll' name 'BCryptGenRandom';
+{$ENDIF}
+
 const
   StartFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 
@@ -40,6 +45,26 @@ type
     constructor Create(id: integer; const settings: TSettings; net: PAtomicNetwork);
     property ErrorMessage: string read FError;
   end;
+
+function SecureRandomSeed: Cardinal;
+{$IFNDEF MSWINDOWS}
+var source: TFileStream;
+{$ENDIF}
+begin
+  repeat
+    {$IFDEF MSWINDOWS}
+    if BCryptGenRandom(nil, @Result, SizeOf(Result), 2) <> 0 then
+      raise Exception.Create('operating system random seed failed');
+    {$ELSE}
+    source := TFileStream.Create('/dev/urandom', fmOpenRead or fmShareDenyNone);
+    try
+      source.ReadBuffer(Result, SizeOf(Result));
+    finally
+      source.Free;
+    end;
+    {$ENDIF}
+  until Result <> 0;
+end;
 
 function JsonString(const s: string): string;
 var i: integer;
@@ -408,7 +433,7 @@ begin
     AssignFile(stats, statsPartial);
     Rewrite(stats);
     try
-      Writeln(stats, '{"worker":', FId, ',"white_wins":', FResults[0],
+      Writeln(stats, '{"worker":', FId, ',"seed":', FSettings.Seed, ',"white_wins":', FResults[0],
         ',"black_wins":', FResults[1], ',"draws":', FResults[2], ',"truncated":', FResults[3],
         ',"positions":', FPositionCount, ',"rejected_openings":', FRejectedOpenings, '}');
     finally
@@ -438,7 +463,7 @@ begin
   settings.OpeningLimit := -1;
   settings.OpeningNodes := 20000;
   settings.OpeningAttempts := 100;
-  settings.Seed := 20261205;
+  settings.Seed := 0;
   settings.UseBoootSearch := false;
   settings.UseGlobalSeeds := false;
   settings.RandomPliesJitter := false;
@@ -447,6 +472,7 @@ begin
   settings.WriteBullet := false;
   settings.SplitByGame := false;
   try
+    settings.Seed := SecureRandomSeed;
     i := 1;
     while i <= ParamCount do
     begin
@@ -545,6 +571,7 @@ begin
     New(net);
     try
       if not AtomicNNLoad(settings.NetFile, net^, error) then raise Exception.Create('network: ' + error);
+      Writeln('Datagen seed: ', settings.Seed);
       SetLength(workers, settings.Threads);
       for i := 0 to High(workers) do workers[i] := TWorker.Create(i, settings, net);
       for i := 0 to High(workers) do workers[i].Start;
