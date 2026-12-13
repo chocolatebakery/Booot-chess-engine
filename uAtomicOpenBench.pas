@@ -75,6 +75,8 @@ var outputName, partialName, net, book, batchDir, name, key: string;
     count, written, available, take, batchGames: Int64;
     threads, i: integer;
     proc: TProcess; src, dest: TFileStream;
+    batchGuid: TGUID;
+    batchIdentity: string;
     buffer: array[0..65535] of Byte;
     amount: integer;
 begin
@@ -104,6 +106,8 @@ begin
   if (count < 1) or (threads < 1) or (threads > 256) then Fail('invalid count or threads');
   partialName := outputName + '.partial';
   if FileExists(outputName) or FileExists(partialName) then Fail('output already exists');
+  if CreateGUID(batchGuid) <> 0 then Fail('cannot create unique batch identity');
+  batchIdentity := Copy(GUIDToString(batchGuid), 2, 36);
   written := 0;
   offset := 0;
   dest := TFileStream.Create(partialName, fmCreate);
@@ -113,7 +117,9 @@ begin
       batchGames := threads * 4;
       if offset + QWord(batchGames) > GamesPerChunk then Fail('chunk game seed range exhausted');
       invocationSeed := (baseSeed + (idx * GamesPerChunk + offset) * SeedStep) mod SeedModulus;
-      batchDir := outputName + '.batch-' + IntToStr(offset);
+      // Aborted attempts can leave old batch directories behind. Give each
+      // invocation a fresh namespace so a retry never overwrites or reuses one.
+      batchDir := outputName + '.batch-' + batchIdentity + '-' + IntToStr(offset);
       if DirectoryExists(batchDir) or not CreateDir(batchDir) then Fail('cannot create batch directory');
       proc := TProcess.Create(nil);
       try

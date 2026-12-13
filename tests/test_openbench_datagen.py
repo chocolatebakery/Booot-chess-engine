@@ -55,6 +55,22 @@ class OpenBenchDatagenTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(output.exists())
 
+    def test_retry_preserves_previous_batch_directory(self):
+        with tempfile.TemporaryDirectory(prefix='booot retry ') as tmp:
+            output = Path(tmp) / 'chunk.bin'
+            previous = Path(str(output) + '.batch-0')
+            previous.mkdir()
+            saved = previous / 'worker-0000.bin.partial'
+            saved.write_bytes(b'old unfinished attempt')
+            command = (f'booot_datagen seed 167284 base_seed 167284 count 128 '
+                       f'out "{output}" threads 2 network "{NET}" book NONE '
+                       'nodes 100 soft_nodes 50 depth 2 opening_limit -1')
+            result = self.run_engine(command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.stat().st_size, 128 * 32)
+            self.assertEqual(saved.read_bytes(), b'old unfinished attempt')
+            self.assertEqual(list(Path(tmp).glob('chunk.bin.batch-*')), [previous])
+
 
 class SeedPartitionTest(unittest.TestCase):
     def test_disjoint_partitions_and_batch_boundaries(self):
