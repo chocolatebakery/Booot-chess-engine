@@ -9,7 +9,7 @@ procedure AtomicUciMain;
 implementation
 
 uses Classes, SysUtils, SyncObjs, uBoard, uAtomicBoard, uAtomicOutcome, uAtomicSearch,
-  uAtomicSearchAdvanced, uAtomicNNUE, uAtomicContinuation, uAtomicCaptureHistory;
+  uAtomicSearchAdvanced, uAtomicNNUE, uAtomicContinuation, uAtomicCaptureHistory, uAtomicOpenBench;
 
 const
   StartFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -828,6 +828,11 @@ begin
       SplitWords(line, words);
       if words.Count = 0 then Continue;
       if words[0] = 'quit' then Break
+      else if words[0] = 'booot_datagen' then
+      begin
+        StopWorker(worker);
+        AtomicOpenBenchCommand(line);
+      end
       else if words[0] = 'uci' then
       begin
         SendLine('id name Booot-Atomic experimental');

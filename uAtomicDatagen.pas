@@ -474,6 +474,8 @@ begin
   try
     settings.Seed := SecureRandomSeed;
     i := 1;
+    // The OpenBench adapter invokes this same executable as a child process.
+    if (ParamCount > 0) and (ParamStr(1) = '--openbench-child') then Inc(i);
     while i <= ParamCount do
     begin
       arg := ParamStr(i);

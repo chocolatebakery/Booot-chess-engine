@@ -8,3 +8,7 @@
 # Ignore directory created by Lazarus
 
 lib/
+
+# Python test caches
+__pycache__/
+*.py[cod]

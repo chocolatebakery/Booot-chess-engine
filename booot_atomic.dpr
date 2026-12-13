@@ -5,8 +5,13 @@ program booot_atomic;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  uAtomicUci;
+  SysUtils, uAtomicUci, uAtomicDatagen, uAtomicOpenBench;
 
 begin
-  AtomicUciMain;
+  if (ParamCount > 0) and (ParamStr(1) = '--openbench-child') then
+    AtomicDatagenMain
+  else if (ParamCount = 1) and (ParamStr(1) = 'bench') then
+    AtomicOpenBenchBench
+  else
+    AtomicUciMain;
 end.
