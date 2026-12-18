@@ -20,7 +20,7 @@ Procedure NewGame;
 Procedure SetRemain;
 
 implementation
-   uses uThread,uNN,Ubenchmark;
+   uses uThread,uNN,uBenchmark;
 
 
 Procedure SetHash(var TT:TTable;size:integer);

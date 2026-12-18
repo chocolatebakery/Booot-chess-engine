@@ -11,7 +11,7 @@ uses uBoard,uNN;
 
 Function Evaluate(var Board:TBoard;ThreadID:integer;ply:integer):integer;
 implementation
-   uses uThread,uBitBoards,uEndgame,usearch,uhash;
+   uses uThread,uBitBoards,uEndgame,uSearch,uHash;
 
 
 
