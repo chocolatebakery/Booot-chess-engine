@@ -2,7 +2,32 @@
 
 21 de dezembro de 2026 · Referência `53f35f9` preservada em `checkpoint/pre-blast-20261221`. O binário de jogo anterior é o da [etapa 2](SEARCH_COST_20261221.md).
 
-**Decisão** — Manter as três opções desligadas por defeito. A primeira candidata a confronto emparelhado é `BlastWin`. Reduziu o trabalho na amostra e merece um teste de força. As restantes experiências têm custos e efeitos distintos. Não se alteraram as regras, a rede, as podas, o modo de referência ou os workers do OpenBench.
+**Decisão** — Manter as três opções desligadas por defeito. O SPRT de `BlastWin` terminou inconclusivo. Reavaliar com a próxima rede própria. A [TT-2](SEARCH_TT_20261221.md) é a próxima candidata a confronto separado.
+
+## Confronto de BlastWin com a v17
+
+Em 600 pares, `BlastWin=true` obteve **544 vitórias, 128 empates e 528 derrotas**, ou 50,67%. De brancas fez 345 V, 72 E e 183 D. De pretas fez 199 V, 56 E e 345 D. As brancas somaram 62,83% no conjunto das partidas. Cada abertura foi jogada pelas duas configurações com cores invertidas.
+
+Pentanomial por pontos do lado ON, de 0 a 2 em passos de 0,5, igual a `[44, 47, 407, 53, 49]`. O SPRT logístico tinha H0 de 0 e H1 de +10 Elo, erros de 5%, verificação a cada lote de 30 pares e teto de 600 pares. O LLR final de −0,092 ficou entre −2,944 e +2,944. A estimativa descritiva é +4,6 Elo, com intervalo de 95% aproximado de −7,7 a +17,0 pela variância dos pares. Não houve decisão estatística.
+
+Cute Chess local, 6 partidas simultâneas a `5+0.1`, 1 thread e 16 MiB de hash por motor. Ambos usaram o executável `37262d9`, a v17 `04B2F8D9`, pesquisa Atomic, LMR do Booot e QuietHistory. Killers, BlastLMR e BlastQ ficaram desligados. Os logs confirmam as opções e a rede. As 1 200 partidas foram reproduzidas e os resultados dos PGN conferidos com os logs.
+
+As aberturas vieram do [arquivo público Atomic do Lichess de janeiro de 2016](https://database.lichess.org/atomic/lichess_db_atomic_rated_2016-01.pgn.zst). O extrator escolhe 604 posições distintas após oito meios-lances, ratings de pelo menos 1800 de ambos os lados, término normal, sem título BOT declarado, xeque direto ou captura explosiva vencedora no fim do prefixo. Só as primeiras 600 entraram no teste. As restantes quatro serviram para verificação prévia. Estes PGN ficam fora do treino.
+
+### Divergência do Cute Chess
+
+O lote 5 parou na validação da partida 33. O Cute Chess declarou `d3h7` ilegal em `r1b1k1nr/pppp1ppp/2n1p3/2b1P3/5q2/3B1N2/PPPP1PPP/RNBQ1K1R w kq - 3 6`. Fairy e python-chess concordaram nas 31 jogadas legais, incluindo `d3h7`, e nas respostas legais após cada alternativa. Todas permitem uma explosão imediata do rei branco. Para `d3h7` a resposta é `c5f2`. O resultado original de 0–1 foi preservado. Na partida 34 as pretas também ganharam, pelo que o par valeu um ponto a cada configuração. Nenhum par foi substituído. Não houve casos `0000`.
+
+A regra de verificação desta divergência foi introduzida após o incidente. Os manifestos original e revisto estão em `build/search_blast/sprt_01`, juntamente com os logs, PGN e `result.json`. Só mudou o verificador. A retoma revalidou os lotes anteriores e manteve todos os parâmetros. Os quatro casos de regressão estão em `tests/test_blast_sprt.py`.
+
+### Reproduzir o confronto
+
+Com o arquivo descomprimido em `build/search_blast`, o extrator usa a semente 20261221 e produz o livro de SHA-256 `d4bdc7ff74ec58bff06ddf6d541e62990d9daf98152c4b574e4fbf1c4305f256`. Executar a primeira linha apenas se o livro ainda não existir. O runner depende do modelo pentanomial e do verificador em `weather-factory`, do Fairy local, da v17 e do executável original desta etapa. Usar `--resume` apenas para retomar uma pasta existente após um lote completo.
+
+```powershell
+python Booot-chess-engine/tests/blast_openings.py build/search_blast/lichess_db_atomic_rated_2016-01.pgn build/search_blast/lichess-604.pgn
+python Booot-chess-engine/tests/blast_sprt.py --output build/search_blast/sprt_repeat --concurrency 6
+```
 
 ## Semântica
 
