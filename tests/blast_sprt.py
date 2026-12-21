@@ -51,13 +51,16 @@ def validate_log(text, net, n, option='BlastWin'):
         raise ValueError('Missing UCI options')
     if set(re.findall(r'>(\w+)\((\d+)\): go ', text)) != set(workers):
         raise ValueError('Inconsistent UCI worker list')
+    loaded = defaultdict(set)
+    for who, idx, path in re.findall(r'<(\w+)\((\d+)\): info string NNUE loaded (.+)$', text, re.M):
+        loaded[(who, idx)].add(path.strip())
     for (who, idx), options in workers.items():
         expected = dict(common(option), EvalFile=str(net), UCI_Variant='atomic')
         expected[option] = str(who == on).lower()
         for key, value in expected.items():
             if options.get(key) != str(value):
                 raise ValueError(f'{who}({idx}) unexpected {key}: {options.get(key)}')
-        if f'<{who}({idx}): info string NNUE loaded {net}' not in text:
+        if loaded[(who, idx)] != {str(net)}:
             raise ValueError(f'Unconfirmed NNUE for {who}({idx})')
 
 
@@ -84,7 +87,7 @@ def validate_games(path, openings, option='BlastWin'):
         if outcome and outcome.result() != h['Result']:
             raise ValueError(f'Terminal result disagreement in round {rnd}: {board.fen()}')
         score = {'1-0': 1, '1/2-1/2': .5, '0-1': 0}[h['Result']]
-        pairs[rnd].append(dict(white=white, black=black, result=h['Result'], terminal=outcome is not None,
+        pairs[rnd].append(dict(white=white, black=black, result=h['Result'], terminal=outcome is not None, board=board,
                                fen=board.fen(en_passant='fen'), score=score if white == on else 1-score))
     for rnd in range(1, len(openings)+1):
         if len(pairs[rnd]) != 2 or {x['white'] for x in pairs[rnd]} != {on, off}:
@@ -100,50 +103,93 @@ def check_results(text, pairs):
         raise ValueError('PGN and log results differ')
 
 
+def prove_loss(board, disputed_move, fairy):
+    """Prove a loss against every defence. Quiet attacking moves are witnesses only."""
+    # The second witness comes from the f6f5 adjudication in TT-2. Unknown
+    # positions still require an immediate explosion against every legal move.
+    hints = ()
+    if board.fen() == 'r5kr/p2Rn1pp/5p2/1pp5/8/3BBP2/P5PP/2K4R b - - 3 17':
+        hints = ('d3h7', 'e3h6', 'h6g7', 'e3f4', 'f4e5', 'd7d8')
+    legal = {}
+
+    def moves():
+        fen = board.fen(en_passant='fen')
+        if fen not in legal:
+            legal[fen] = {m.uci() for m in board.legal_moves}
+        return legal[fen]
+
+    def attack(depth):
+        if board.is_game_over(claim_draw=True):
+            return None
+        choices = moves()
+        for m in list(board.generate_legal_captures()):
+            board.push(m)
+            wins = board.is_variant_loss()
+            board.pop()
+            if wins and m.uci() in choices:
+                return {m.uci(): {}}
+        if depth > 1:
+            for hint in hints:
+                if hint in choices:
+                    board.push_uci(hint)
+                    subtree = defend(depth - 1)
+                    board.pop()
+                    if subtree:
+                        return {hint: subtree}
+        return None
+
+    def defend(depth):
+        if board.is_game_over(claim_draw=True):
+            return None
+        subtree = {}
+        for choice in sorted(moves()):
+            board.push_uci(choice)
+            response = attack(depth)
+            board.pop()
+            if not response:
+                return None
+            subtree[choice] = response
+        return subtree
+
+    if disputed_move not in moves():
+        raise ValueError(f'Illegal move: {disputed_move}')
+    tree = defend(4 if hints else 1)
+    if not tree:
+        raise ValueError(f'No forced loss proved for {board.fen()}')
+
+    # Cross-check every explored nonterminal position, not just the PV.
+    commands = 'uci\nsetoption name UCI_Variant value atomic\nisready\n'
+    commands += ''.join(f'position fen {fen}\ngo perft 1\n' for fen in legal)
+    log = subprocess.run([str(fairy)], input=commands+'quit\n', capture_output=True,
+                         text=True, timeout=30, check=True).stdout
+    reports = re.split(r'^Nodes searched: (\d+)\s*$', log, flags=re.M)
+    if len(reports) != 2*len(legal)+1:
+        raise ValueError('Incomplete Fairy legal-move verification')
+    for (fen, expected), body, count in zip(legal.items(), reports[:-1:2], reports[1::2], strict=True):
+        found = set(re.findall(r'^([a-h][1-8][a-h][1-8][qrbn]?): 1$', body, re.M))
+        if found != expected or int(count) != len(expected):
+            raise ValueError(f'Fairy disagreement: {fen}')
+    return tree
+
+
 def audit_forced_losses(text, pairs, fairy):
-    """Keep a disputed loss only if every legal move permits immediate explosion."""
+    """Keep a disputed loss only if a forced explosion is proved against every defence."""
     disputed = []
     pattern = (r'^Finished game (\d+) \((\w+) vs (\w+)\): '
                r'(1-0|0-1) \{(White|Black) makes an illegal move: ([a-h][1-8][a-h][1-8][qrbn]?)\}$')
     for match in re.finditer(pattern, text, re.M):
         number, white, black, result, side, move = match.groups()
         game, = [g for g in pairs[(int(number)+1)//2] if g['white'] == white and g['black'] == black]
-        board = chess.variant.AtomicBoard(game['fen'])
+        board = game['board'].copy() if 'board' in game else chess.variant.AtomicBoard(game['fen'])
         if (game['terminal'] or game['result'] != result or board.turn != (side == 'White')
                 or result != ('0-1' if board.turn else '1-0')):
             raise ValueError(match.group())
-        # Compare the complete legal lists, including promotions, in both engines.
-        def legal():
-            commands = ('uci\nsetoption name UCI_Variant value atomic\nisready\n'
-                        f'position fen {board.fen(en_passant="fen")}\ngo perft 1\nquit\n')
-            log = subprocess.run([str(fairy)], input=commands, capture_output=True,
-                                 text=True, timeout=10, check=True).stdout
-            found = set(re.findall(r'^([a-h][1-8][a-h][1-8][qrbn]?): 1$', log, re.M))
-            if found != {m.uci() for m in board.legal_moves} or f'Nodes searched: {len(found)}\n' not in log:
-                raise ValueError(f'Fairy disagreement: {board.fen()}')
-            return found
-
-        choices = legal()
-        if move not in choices:
-            raise ValueError(match.group())
-        replies = {}
-        for choice in sorted(choices):
-            board.push_uci(choice)
-            if board.is_game_over(claim_draw=True):
-                raise ValueError(f'Alternative result after {choice}')
-            candidates = legal()
-            for capture in list(board.generate_legal_captures()):
-                board.push(capture)
-                wins = board.is_variant_loss()
-                board.pop()
-                if wins and capture.uci() in candidates:
-                    replies[choice] = capture.uci()
-                    break
-            if choice not in replies:
-                raise ValueError(f'No forced loss after {choice}')
-            board.pop()
-        disputed.append(dict(game=int(number), fen=game['fen'], result=result, move=move,
-                             winning_replies=replies))
+        tree = prove_loss(board, move, fairy)
+        record = dict(game=int(number), fen=game['fen'], result=result, move=move,
+                      winning_replies={m: next(iter(reply)) for m, reply in tree.items()})
+        if any(next(iter(reply.values())) for reply in tree.values()):
+            record['proof'] = tree
+        disputed.append(record)
     # All other issues, including 0000, go through the existing strict checks.
     return disputed, check_log(re.sub(pattern, '', text, flags=re.M), pairs, fairy)
 
@@ -213,15 +259,16 @@ def main():
         manifest.update(openings='last 4, smoke only', limit='smoke')
     if args.resume:
         original = json.loads((out/'manifest.json').read_text())
-        revision = out/'manifest-forced-loss.json'
-        if original != manifest and original['sha256']['runner'] == '6eeeee250acfb4000b874377f90c27b1e4c8aee452fad5abf5449bd6e76320af':
-            # Recorded batch 5 exposed a Cute Chess adjudication issue. Keep
-            # the original manifest and require every other input to match.
+        # The TT-2 batch 7 adjudication required a deeper proof. Only this
+        # validator revision may change. Preserve the pre-match manifest.
+        if (option == 'ReversibleTT' and original['sha256']['runner'] ==
+                'd1cedb6b004bf7d37d86d0f7fe4c7868a71817039e7c10f9a32cba0a72531f4b'):
+            revised = out/'manifest-mate.json'
             original['sha256']['runner'] = hashes['runner']
-            if original == manifest and not revision.exists():
-                save(revision, manifest)
             if original == manifest:
-                original = json.loads(revision.read_text())
+                if not revised.exists():
+                    save(revised, manifest)
+                original = json.loads(revised.read_text())
         if original != manifest:
             raise ValueError('Changed inputs or parameters')
     else:

@@ -1,7 +1,42 @@
-"""Regression for the game 33 adjudication in batch 5 of the v17 match."""
+"""UCI isolation, score reconciliation and Fairy adjudication for paired v17 tests."""
 import unittest
 
-from blast_sprt import FAIRY, audit_forced_losses
+import chess.variant
+
+from blast_sprt import FAIRY, audit_forced_losses, check_results, validate_log
+
+
+class ReversibleTTMatch(unittest.TestCase):
+    def setUp(self):
+        fixed = dict(Threads=1, Hash=16, BlastWin='false', GroupedTT='false',
+                     BlastLMR='false', BlastQ='false', LMR='true', BoootLMR='true',
+                     QuietHistory='true', KillerMoves='false', UCI_Variant='atomic',
+                     SearchMode='atomic', EvalFile='v17.nnue')
+        lines = []
+        for name, value in [('TTOn(0)', 'true'), ('TTOff(1)', 'false')]:
+            for key, setting in dict(fixed, ReversibleTT=value).items():
+                lines.append(f'>{name}: setoption name {key} value {setting}')
+            lines.extend([f'<{name}: info string NNUE loaded v17.nnue', f'>{name}: go wtime 5000'])
+        self.log = '\n'.join(lines + ['Finished game 2 (TTOff vs TTOn): 0-1 {Black mates}',
+                                      'Finished game 1 (TTOn vs TTOff): 1-0 {White mates}',
+                                      'Finished match'])
+
+    def test_isolation(self):
+        validate_log(self.log, 'v17.nnue', 1, 'ReversibleTT')
+        for bad in ['BlastWin value false', 'GroupedTT value false', 'ReversibleTT value false',
+                    'ReversibleTT value true', 'NNUE loaded v17.nnue']:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_log(self.log.replace(bad, bad + 'X', 1), 'v17.nnue', 1, 'ReversibleTT')
+        with self.assertRaises(ValueError):
+            validate_log(self.log, 'v17.nnue', 1, 'BlastWin')
+
+    def test_compare_results_by_round_and_colour(self):
+        pairs = {1: [dict(white='TTOn', black='TTOff', result='1-0'),
+                     dict(white='TTOff', black='TTOn', result='0-1')]}
+        check_results(self.log, pairs)
+        pairs[1][1]['result'] = '1/2-1/2'
+        with self.assertRaises(ValueError):
+            check_results(self.log, pairs)
 
 
 @unittest.skipUnless(FAIRY.is_file(), 'Requires the local Fairy executable')
@@ -19,6 +54,34 @@ class BlastAdjudication(unittest.TestCase):
         self.assertEqual(zeros, [])
         self.assertEqual(len(loss['winning_replies']), 31)
         self.assertEqual(loss['winning_replies']['d3h7'], 'c5f2')
+
+    def test_replay_tt2_defences(self):
+        self.log = 'Finished game 16 (TTOff vs TTOn): 1-0 {Black makes an illegal move: f6f5}'
+        self.game.update(white='TTOff', black='TTOn', result='1-0',
+                         fen='r5kr/p2Rn1pp/5p2/1pp5/8/3BBP2/P5PP/2K4R b - - 3 17')
+        (loss,), zeros = audit_forced_losses(self.log, {8: [self.game]}, FAIRY)
+        self.assertEqual(zeros, [])
+        self.assertEqual(loss['winning_replies']['f6f5'], 'e3f4')
+        board = chess.variant.AtomicBoard(self.game['fen'])
+
+        def verify(branch):
+            if not branch:
+                self.assertTrue(board.is_variant_loss())
+                self.assertEqual(board.turn, chess.BLACK)
+                return board.ply()
+            self.assertFalse(board.is_game_over(claim_draw=True))
+            if board.turn == chess.BLACK:
+                self.assertEqual(set(branch), {m.uci() for m in board.legal_moves})
+            else:
+                self.assertEqual(len(branch), 1)
+            longest = 0
+            for uci, child in branch.items():
+                board.push_uci(uci)
+                longest = max(longest, verify(child))
+                board.pop()
+            return longest
+
+        self.assertEqual(verify(loss['proof']) - board.ply(), 8)
 
     def test_reject_actual_illegal_move(self):
         self.log = self.log.replace('d3h7', 'd3h8')
