@@ -81,6 +81,54 @@ def validate_games(path, openings):
     return pairs
 
 
+def audit_forced_losses(text, pairs, fairy):
+    """Keep a disputed loss only if every legal move permits immediate explosion."""
+    disputed = []
+    pattern = (r'^Finished game (\d+) \((WinOn|WinOff) vs (WinOn|WinOff)\): '
+               r'(1-0|0-1) \{(White|Black) makes an illegal move: ([a-h][1-8][a-h][1-8][qrbn]?)\}$')
+    for match in re.finditer(pattern, text, re.M):
+        number, white, black, result, side, move = match.groups()
+        game, = [g for g in pairs[(int(number)+1)//2] if g['white'] == white and g['black'] == black]
+        board = chess.variant.AtomicBoard(game['fen'])
+        if (game['terminal'] or game['result'] != result or board.turn != (side == 'White')
+                or result != ('0-1' if board.turn else '1-0')):
+            raise ValueError(match.group())
+        # Compare the complete legal lists, including promotions, in both engines.
+        def legal():
+            commands = ('uci\nsetoption name UCI_Variant value atomic\nisready\n'
+                        f'position fen {board.fen(en_passant="fen")}\ngo perft 1\nquit\n')
+            log = subprocess.run([str(fairy)], input=commands, capture_output=True,
+                                 text=True, timeout=10, check=True).stdout
+            found = set(re.findall(r'^([a-h][1-8][a-h][1-8][qrbn]?): 1$', log, re.M))
+            if found != {m.uci() for m in board.legal_moves} or f'Nodes searched: {len(found)}\n' not in log:
+                raise ValueError(f'Fairy disagreement: {board.fen()}')
+            return found
+
+        choices = legal()
+        if move not in choices:
+            raise ValueError(match.group())
+        replies = {}
+        for choice in sorted(choices):
+            board.push_uci(choice)
+            if board.is_game_over(claim_draw=True):
+                raise ValueError(f'Alternative result after {choice}')
+            candidates = legal()
+            for capture in list(board.generate_legal_captures()):
+                board.push(capture)
+                wins = board.is_variant_loss()
+                board.pop()
+                if wins and capture.uci() in candidates:
+                    replies[choice] = capture.uci()
+                    break
+            if choice not in replies:
+                raise ValueError(f'No forced loss after {choice}')
+            board.pop()
+        disputed.append(dict(game=int(number), fen=game['fen'], result=result, move=move,
+                             winning_replies=replies))
+    # All other issues, including 0000, go through the existing strict checks.
+    return disputed, check_log(re.sub(pattern, '', text, flags=re.M), pairs, fairy)
+
+
 def save(path, data):
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(data, indent=2) + '\n', encoding='utf8')
@@ -131,7 +179,17 @@ def main():
                     model='logistic pentanomial', boundary_check='after each complete batch',
                     limit='inconclusive_max_pairs', openings='first 600, 8 plies, reversed colours')
     if args.resume:
-        if json.loads((out/'manifest.json').read_text()) != manifest:
+        original = json.loads((out/'manifest.json').read_text())
+        revision = out/'manifest-forced-loss.json'
+        if original != manifest and original['sha256']['runner'] == '6eeeee250acfb4000b874377f90c27b1e4c8aee452fad5abf5449bd6e76320af':
+            # Recorded batch 5 exposed a Cute Chess adjudication issue. Keep
+            # the original manifest and require every other input to match.
+            original['sha256']['runner'] = hashes['runner']
+            if original == manifest and not revision.exists():
+                save(revision, manifest)
+            if original == manifest:
+                original = json.loads(revision.read_text())
+        if original != manifest:
             raise ValueError('Changed inputs or parameters')
     else:
         out.mkdir(parents=True)
@@ -139,6 +197,7 @@ def main():
     counts = [0]*5
     by_colour = {'white':[0]*3, 'black':[0]*3}
     anomalies = []
+    forced = []
     for offset in range(0, 600, 30):
         batch = book[offset:offset+30]
         prefix = out / f'batch-{1+offset//30:04d}'
@@ -150,19 +209,30 @@ def main():
         text = prefix.with_suffix('.log').read_text(encoding='utf8', errors='replace')
         validate_log(text, paths['net'], len(batch))
         pairs = validate_games(prefix.with_suffix('.pgn'), batch)
-        anomalies.extend(dict(batch=prefix.name, **x) for x in check_log(text,pairs,paths['fairy']))
+        losses, zeros = audit_forced_losses(text, pairs, paths['fairy'])
+        forced.extend(dict(batch=prefix.name, **x) for x in losses)
+        anomalies.extend(dict(batch=prefix.name, **x) for x in zeros)
         for games_in_pair in pairs.values():
             counts[round(2*sum(g['score'] for g in games_in_pair))] += 1
             for g in games_in_pair:
                 by_colour['white' if g['white']==ON else 'black'][round(2-2*g['score'])] += 1
         result = dict(pairs=sum(counts), games=2*sum(counts), pentanomial=counts,
-                      win_on_wdl=by_colour, verified_0000=anomalies,
+                      win_on_wdl=by_colour, verified_0000=anomalies, verified_forced_losses=forced,
                       **evaluate(counts, 0, 10, .05, .05))
         if sum(counts) == 600 and result['decision'] == 'continue':
             result['decision'] = 'inconclusive_max_pairs'
+        if prefix.with_suffix('.json').exists():
+            previous = json.loads(prefix.with_suffix('.json').read_text())
+            previous.setdefault('verified_forced_losses', [])
+            if previous != result:
+                raise ValueError(f'Changed result at {prefix}')
+            if result['decision'] != 'continue':
+                save(out/'result.json', result)
+                break
+            continue
         save(prefix.with_suffix('.json'), result)
         save(out/'result.json', result)
-        print(json.dumps(result), flush=True)
+        print(json.dumps({k:v for k,v in result.items() if not k.startswith('verified_')}), flush=True)
         if result['decision'] != 'continue':
             break
 
