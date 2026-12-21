@@ -15,7 +15,8 @@ end;
 
 function Verify(var board: TBoard; var full: TMoveList): integer;
 var saved: TBoard; moves: TMoveList; count, i, j: integer; key, originalKey: Int64;
-    expected, actual: TAtomicOutcome; inCheck, insufficient: boolean;
+    expected, actual: TAtomicOutcome; inCheck, insufficient, legal: boolean;
+    scope: TAtomicMoveScope; undo: TAtomicUndo;
 begin
   Inc(positions);
   saved := board;
@@ -23,7 +24,8 @@ begin
   expected := AtomicOutcomeWithHistory(board, true, []);
   inCheck := AtomicInCheck(board.SideToMove, board);
   if inCheck then Inc(checkedNodes);
-  actual := AtomicSearchOutcome(board, true, [], moves, count, key, not inCheck);
+  if inCheck then scope := amsLegal else scope := amsTactical;
+  actual := AtomicSearchOutcome(board, true, [], moves, count, key, scope);
   Require(actual = expected, 'terminal classification');
   if (board.KingSq[White] <> NonSq) and (board.KingSq[Black] <> NonSq) then
   begin
@@ -45,9 +47,29 @@ begin
     originalKey := AtomicRepetitionKey(board);
     Require(key = originalKey, 'repetition key');
     Require(AtomicSearchOutcome(board, true, [originalKey, originalKey], moves,
-      count, key, not inCheck) = aoRepetition, 'threefold claim');
+      count, key, scope) = aoRepetition, 'threefold claim');
   end
   else Result := 0;
+  if not inCheck then
+  begin
+    actual := AtomicSearchOutcome(board, true, [], moves, count, key, amsDeferredQuiets);
+    Require(actual = expected, 'deferred terminal classification');
+    if actual = aoOngoing then
+    begin
+      Require(key = originalKey, 'deferred repetition key');
+      j := 0;
+      for i := 0 to count - 1 do
+      begin
+        AtomicMakeMove(moves[i].move, board, undo);
+        legal := ((moves[i].move and CapPromoFlag) <> 0) or not AtomicInCheck(undo.SideToMove, board);
+        AtomicUnmakeMove(board, undo);
+        if not legal then Continue;
+        Require((j < Result) and (moves[i].move = full[j].move), 'deferred move or order');
+        Inc(j);
+      end;
+      Require(j = Result, 'deferred count');
+    end;
+  end;
   Require(CompareMem(@saved, @board, SizeOf(TBoard)), 'board restoration');
 end;
 

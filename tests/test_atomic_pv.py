@@ -44,6 +44,30 @@ def replay(position, row):
 @unittest.skipUnless(ENGINE, 'BOOOT_TEST_ENGINE not set')
 class AtomicPV(unittest.TestCase):
     @unittest.skipUnless(BASELINE, 'BOOOT_PV_BASELINE not set')
+    def test_move_generation_equivalence(self):
+        # Exercise restricted roots, pins, promotions, check evasions and
+        # the two history penalty loops, with and without selective search.
+        cases = [
+            (GAME, 'go depth 6'),
+            ('position fen 7k/8/2n1b3/2PpP3/8/8/8/K7 w - d6 0 1',
+             'go depth 5 searchmoves a1a2'),
+            ('position fen 7k/8/4K3/3pP3/8/8/8/8 w - d6 0 1', 'go depth 5'),
+            ('position fen 1r5k/P7/8/8/8/8/8/K7 w - - 0 1', 'go depth 5'),
+            ('position fen 4r2k/8/8/8/8/4B3/6P1/4K3 w - - 0 1', 'go depth 5'),
+            ('position fen r3k2r/ppp2ppp/8/8/8/8/PPP2PPP/R3K2R w KQkq - 0 1', 'go depth 4'),
+        ]
+        for options in ({'LMR': 'false', 'Aspiration': 'false'},
+                        {'LMR': 'true', 'BoootOrdering': 'true', 'ContinuationHistory': 'true'}):
+            for pos, go in cases:
+                with self.subTest(position=pos, options=options):
+                    old, new = [run(engine, pos, go, options=options) for engine in (BASELINE, ENGINE)]
+                    self.assertEqual(list(iterations(old)), list(iterations(new)))
+                    self.assertEqual(old['bestmove'], new['bestmove'])
+                    lines = replay(pos, new)
+                    if any(' seldepth ' in x for x in old['log']):
+                        self.assertEqual(replay(pos, old), lines)
+
+    @unittest.skipUnless(BASELINE, 'BOOOT_PV_BASELINE not set')
     def test_same_tree(self):
         for pos, depth in [(START, 7), (GAME, 8)]:
             go = f'go depth {depth}'

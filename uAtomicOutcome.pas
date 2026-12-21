@@ -10,6 +10,7 @@ type
   TAtomicOutcome = (aoOngoing, aoWin, aoLoss, aoCheckmate, aoStalemate,
     aoInsufficientMaterial, aoFiftyMove, aoInvalid, aoRepetition, aoSeventyFiveMove);
   TAtomicEvaluator = function(var board: TBoard; context: Pointer): integer;
+  TAtomicMoveScope = (amsLegal, amsTactical, amsDeferredQuiets);
 
 const
   AtomicMateScore = 32700;
@@ -27,9 +28,11 @@ function AtomicOutcomeWithHistory(var board: TBoard; claimDraw: boolean;
 function AtomicOutcomeWithLegalMoves(var board: TBoard; claimDraw: boolean;
   const previousKeys: array of Int64; var moves: TMoveList; out count: integer): TAtomicOutcome;
 // For ongoing positions, return the key computed before any root restriction.
+// In check use amsLegal. amsDeferredQuiets requires a king safety check
+// after making each quiet move. All three scopes include every legal EP.
 function AtomicSearchOutcome(var board: TBoard; claimDraw: boolean;
   const previousKeys: array of Int64; var moves: TMoveList; out count: integer;
-  out key: Int64; tacticalOnly: boolean = false): TAtomicOutcome;
+  out key: Int64; scope: TAtomicMoveScope = amsLegal): TAtomicOutcome;
 // Invoke the evaluator only when no terminal result has been found.
 function AtomicScorePosition(var board: TBoard; ply: integer; claimFiftyMove: boolean;
   evaluator: TAtomicEvaluator; context: Pointer; out outcome: TAtomicOutcome): integer;
@@ -96,7 +99,7 @@ begin
 end;
 
 function AtomicOutcomeAndMoves(var board: TBoard; claimFiftyMove: boolean;
-  var moves: TMoveList; out count: integer; tacticalOnly: boolean = false): TAtomicOutcome;
+  var moves: TMoveList; out count: integer; scope: TAtomicMoveScope = amsLegal): TAtomicOutcome;
 var us: integer; hasMove: boolean;
 begin
   count := 0;
@@ -104,10 +107,10 @@ begin
   if (board.KingSq[White] = NonSq) and (board.KingSq[Black] = NonSq) then Exit(aoInvalid);
   if board.KingSq[us] = NonSq then Exit(aoLoss);
   if board.KingSq[us xor 1] = NonSq then Exit(aoWin);
-  if tacticalOnly then hasMove := AtomicQuiescenceMoves(board, moves, count)
+  if scope = amsTactical then hasMove := AtomicQuiescenceMoves(board, moves, count)
   else
   begin
-    count := AtomicLegalMoves(board, moves);
+    count := AtomicCandidates(board, moves, scope = amsDeferredQuiets);
     hasMove := count > 0;
   end;
   if not hasMove and AtomicInCheck(us, board) then Exit(aoCheckmate);
@@ -191,10 +194,10 @@ end;
 
 function AtomicSearchOutcome(var board: TBoard; claimDraw: boolean;
   const previousKeys: array of Int64; var moves: TMoveList; out count: integer;
-  out key: Int64; tacticalOnly: boolean): TAtomicOutcome;
+  out key: Int64; scope: TAtomicMoveScope): TAtomicOutcome;
 var i, repeats: integer;
 begin
-  Result := AtomicOutcomeAndMoves(board, claimDraw, moves, count, tacticalOnly);
+  Result := AtomicOutcomeAndMoves(board, claimDraw, moves, count, scope);
   if Result <> aoOngoing then Exit;
   key := RepetitionKeyWithMoves(board, moves, count);
   repeats := 0;

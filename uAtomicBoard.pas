@@ -27,6 +27,9 @@ function AtomicInCheck(color: integer; var board: TBoard): boolean;
 procedure AtomicMakeMove(move: integer; var board: TBoard; var undo: TAtomicUndo);
 procedure AtomicUnmakeMove(var board: TBoard; const undo: TAtomicUndo);
 function AtomicLegalMoves(var board: TBoard; var moves: TMoveList): integer;
+// Search only. With deferred validation a nonempty list still guarantees
+// a legal move, but quiet candidates must be checked after making them.
+function AtomicCandidates(var board: TBoard; var moves: TMoveList; deferQuiets: boolean): integer;
 // Outside check only. Return whether *any* legal move exists, even when
 // the list of legal captures and promotions is empty.
 function AtomicQuiescenceMoves(var board: TBoard; var moves: TMoveList; out count: integer): boolean;
@@ -262,6 +265,11 @@ begin
 end;
 
 function AtomicLegalMoves(var board: TBoard; var moves: TMoveList): integer;
+begin
+  Result := AtomicCandidates(board, moves, false);
+end;
+
+function AtomicCandidates(var board: TBoard; var moves: TMoveList; deferQuiets: boolean): integer;
 var candidates: TMoveList; count, i, move, color, rights: integer;
 begin
   Result := 0;
@@ -290,7 +298,10 @@ begin
   for i := 0 to count - 1 do
   begin
     move := candidates[i].move;
-    if LegalCandidate(move, color, board) then
+    // Validate all captures (including en passant) and promotions before
+    // ordering. Never defer the first legal move, to preserve stalemate.
+    if (deferQuiets and (Result > 0) and ((move and CapPromoFlag) = 0)) or
+       LegalCandidate(move, color, board) then
     begin
       moves[Result].move := move;
       Inc(Result);

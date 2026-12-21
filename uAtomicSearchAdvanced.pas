@@ -513,7 +513,7 @@ var outcome: TAtomicOutcome; moves, oldQuiet, oldCaptures: TMoveList;
     count, i, j, move, value, searched, bestMove, originalAlpha, bonus,
     alphaMove, quietCount, captureCount, counterMove, reduction: integer;
     inCheck, quiescence, reduceMove, improving: boolean; undo: TAtomicUndo; previousHistoryHash: QWord;
-    repetitionKey: Int64;
+    repetitionKey: Int64; scope: TAtomicMoveScope;
 begin
   if state.PV <> nil then state.PV^.Lines[ply].Count := 0;
   if ((state.NodeLimit > 0) and (state.Nodes >= state.NodeLimit)) or
@@ -526,8 +526,14 @@ begin
   if (state.PV <> nil) and (ply > state.PV^.SelDepth) then state.PV^.SelDepth := ply;
   quiescence := depth <= 0;
   inCheck := AtomicInCheck(board.SideToMove, board);
+  scope := amsLegal;
+  if not inCheck then
+  begin
+    if not quiescence then scope := amsDeferredQuiets
+    else if state.UseQuiescence then scope := amsTactical;
+  end;
   outcome := AtomicSearchOutcome(board, true, Slice(state.History, state.HistoryLength),
-    moves, count, repetitionKey, quiescence and state.UseQuiescence and not inCheck);
+    moves, count, repetitionKey, scope);
   if outcome <> aoOngoing then Exit(ScoreOutcome(outcome, ply));
   if ply >= AtomicSearchMaxPly then
   begin
@@ -562,19 +568,6 @@ begin
     Result := StaticScore(board, ply, state);
     if Result >= beta then Exit;
     if Result > alpha then alpha := Result;
-    {$IFDEF ATOMIC_Q_ORDER_TACTICAL}
-    // Terminal outcomes were already determined using the complete legal
-    // list. Quiet moves cannot be searched here, so exclude them before
-    // ordering; preserve the relative order of captures and promotions.
-    j := 0;
-    for i := 0 to count - 1 do
-      if (moves[i].move and CapPromoFlag) <> 0 then
-      begin
-        moves[j] := moves[i];
-        Inc(j);
-      end;
-    count := j;
-    {$ENDIF}
   end;
 
   if state.UseBoootOrdering then
@@ -596,12 +589,19 @@ begin
   for i := 0 to count - 1 do
   begin
     move := moves[i].move;
-    // In check every legal evasion is searched; otherwise quiescence includes
-    // all captures and promotions, including negative immediate-gain captures.
-    if quiescence and not inCheck and ((move and CapPromoFlag) = 0) then Continue;
     if (state.Continuation <> nil) or (state.CounterMoves <> nil) then
       AtomicRecordMoveContext(state.Contexts[ply], board, move, inCheck);
     AtomicMakeMove(move, board, undo);
+    // A quiet move cannot explode either king. Check the moving king
+    // before counting this move for LMR or updating any accumulator.
+    if (scope = amsDeferredQuiets) and ((move and CapPromoFlag) = 0) and
+       AtomicInCheck(undo.SideToMove, board) then
+    begin
+      AtomicUnmakeMove(board, undo);
+      Continue;
+    end;
+    // Keep only searched moves in the prefix used for history penalties.
+    if searched <> i then moves[searched].move := move;
     if state.CounterMoves <> nil then
       AtomicFinalizeCounterContext(state.Contexts[ply], board);
     if state.Net <> nil then
@@ -678,7 +678,7 @@ begin
         bonus := depth * depth * 16;
         if bonus > 1024 then bonus := 1024;
         UpdateQuietHistory(state.QuietHistory^, board, move, bonus);
-        for j := 0 to i - 1 do
+        for j := 0 to searched - 2 do
           if (moves[j].move and CapPromoFlag) = 0 then
             UpdateQuietHistory(state.QuietHistory^, board, moves[j].move, -bonus);
       end;
@@ -695,7 +695,7 @@ begin
         if (move and CapPromoFlag) = 0 then
           AtomicContinuationUpdate(state.Continuation^, state.Contexts, ply,
             board.Pos[move and 63], (move shr 6) and 63, bonus);
-        for j := 0 to i - 1 do
+        for j := 0 to searched - 2 do
           if (moves[j].move and CapPromoFlag) = 0 then
             AtomicContinuationUpdate(state.Continuation^, state.Contexts, ply,
               board.Pos[moves[j].move and 63], (moves[j].move shr 6) and 63, -bonus);
