@@ -37,7 +37,7 @@ type
   TAtomicMoveTable = record
     Entries: array of TAtomicMoveEntry;
     Mask: SizeUInt;
-    Grouped: boolean;
+    Grouped, Reversible: boolean;
   end;
   PAtomicMoveTable = ^TAtomicMoveTable;
   TAtomicLMRStats = record
@@ -52,7 +52,7 @@ type
   PAtomicCounterMoves = ^TAtomicCounterMoves;
 
 function AtomicTTEntriesForBudget(bytes: QWord): SizeUInt;
-function AtomicTTCreateBytes(bytes: QWord; grouped: boolean = false): PAtomicMoveTable;
+function AtomicTTCreateBytes(bytes: QWord; grouped: boolean = false; reversible: boolean = false): PAtomicMoveTable;
 procedure AtomicTTClear(table: PAtomicMoveTable);
 procedure AtomicTTFree(var table: PAtomicMoveTable);
 function AtomicTTFindIndex(table: PAtomicMoveTable; key: Int64): SizeInt;
@@ -117,7 +117,7 @@ begin
     Result := Result * 2;
 end;
 
-function AtomicTTCreateBytes(bytes: QWord; grouped: boolean): PAtomicMoveTable;
+function AtomicTTCreateBytes(bytes: QWord; grouped, reversible: boolean): PAtomicMoveTable;
 var count: SizeUInt;
 begin
   Result := nil;
@@ -127,6 +127,7 @@ begin
   try
     SetLength(Result^.Entries, count);
     Result^.Mask := count - 1;
+    Result^.Reversible := reversible;
     Result^.Grouped := grouped and (count >= 4);
   except
     Dispose(Result);
@@ -219,6 +220,7 @@ type
     Aborted: boolean;
     History: array[0..AtomicSearchMaxHistory - 1] of Int64;
     HistoryLength: integer;
+    ReversibleTT: boolean;
     HistoryHash: QWord;
     Evaluator: TAtomicEvaluator;
     Context: Pointer;
@@ -273,6 +275,17 @@ begin
   table^.Entries[index].Move := move;
 end;
 
+const EmptyHistoryHash = QWord($CBF29CE484222325);
+
+// The stack still contains every repetition key. A zero halfmove clock
+// makes its entire prefix unreachable, including after an Atomic explosion.
+// Select the effective hash without changing the state shared by siblings.
+function ScoreHistoryHash(const state: TAdvancedState; rule50: integer): QWord; inline;
+begin
+  if state.ReversibleTT and (rule50 = 0) then Result := EmptyHistoryHash
+  else Result := state.HistoryHash;
+end;
+
 function NextHistoryHash(hash: QWord; key: Int64): QWord; inline;
 begin
   Result := ((hash shl 11) or (hash shr 53)) xor QWord(key) xor QWord($9E3779B97F4A7C15);
@@ -303,7 +316,7 @@ begin
   if index < 0 then Exit;
   entry := @state.MoveTable^.Entries[index];
   if (entry^.Bound = 0) or (entry^.Key <> board.Key) or
-     (entry^.HistoryHash <> state.HistoryHash) or (entry^.Rule50 <> board.Rule50) or
+     (entry^.HistoryHash <> ScoreHistoryHash(state, board.Rule50)) or (entry^.Rule50 <> board.Rule50) or
      (entry^.Network <> state.Net) or (entry^.Quiescence <> state.UseQuiescence) or
      (entry^.LMR <> state.UseLMR) or
      (entry^.BoootLMR <> state.UseBoootLMR) or
@@ -333,7 +346,7 @@ begin
   index := AtomicTTSelectIndex(state.MoveTable, board.Key);
   entry := @state.MoveTable^.Entries[index];
   if entry^.Key <> board.Key then begin entry^.Key := board.Key; entry^.Move := 0; end;
-  entry^.HistoryHash := state.HistoryHash;
+  entry^.HistoryHash := ScoreHistoryHash(state, board.Rule50);
   entry^.Network := state.Net;
   entry^.Score := ToTableScore(score, ply);
   entry^.Depth := depth;
@@ -625,7 +638,7 @@ begin
       ply, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts, inCheck, counterMove, state.CaptureHistory);
   state.History[state.HistoryLength] := repetitionKey;
   previousHistoryHash := state.HistoryHash;
-  state.HistoryHash := NextHistoryHash(state.HistoryHash, state.History[state.HistoryLength]);
+  state.HistoryHash := NextHistoryHash(ScoreHistoryHash(state, board.Rule50), repetitionKey);
   Inc(state.HistoryLength);
   searched := 0;
   bestMove := 0;
@@ -862,11 +875,13 @@ begin
   if captureVictimWeight > AtomicCaptureVictimWeightMax then captureVictimWeight := AtomicCaptureVictimWeightMax;
   state.CaptureVictimWeight := captureVictimWeight;
   state.HistoryLength := Length(previousKeys);
-  state.HistoryHash := QWord($CBF29CE484222325);
+  state.ReversibleTT := (moveTable <> nil) and moveTable^.Reversible;
+  state.HistoryHash := EmptyHistoryHash;
   for i := 0 to High(previousKeys) do
   begin
     state.History[i] := previousKeys[i];
-    state.HistoryHash := NextHistoryHash(state.HistoryHash, previousKeys[i]);
+    if not state.ReversibleTT or (state.HistoryLength - i <= board.Rule50) then
+      state.HistoryHash := NextHistoryHash(state.HistoryHash, previousKeys[i]);
   end;
   outcome := AtomicSearchOutcome(board, true, previousKeys, moves, count, repetitionKey);
   Result.Outcome := outcome;
@@ -922,7 +937,7 @@ begin
   Result.Move := moves[0].move;
   Result.Score := -AtomicMateScore - 1;
   state.History[state.HistoryLength] := repetitionKey;
-  state.HistoryHash := NextHistoryHash(state.HistoryHash, state.History[state.HistoryLength]);
+  state.HistoryHash := NextHistoryHash(ScoreHistoryHash(state, board.Rule50), repetitionKey);
   Inc(state.HistoryLength);
   // Results at or outside the window are bounds, not exact scores.
   if rootAlpha < -AtomicMateScore - 1 then rootAlpha := -AtomicMateScore - 1;

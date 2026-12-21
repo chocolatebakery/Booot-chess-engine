@@ -81,6 +81,9 @@ begin
   mask := -1;
   storedMove := 0;
   if (depth <= 0) or (state.MoveTable = nil) or (state.Net = nil) then Exit;
+  if state.ReversibleTT and
+     (ScoreHistoryHash(state, board.Rule50) <> SuffixHash(state, board.Rule50)) then
+    raise Exception.Create('incremental history hash differs from replay');
   Inc(TTProbes);
   index := AtomicTTFindIndex(state.MoveTable, board.Key);
   if index < 0 then begin Inc(TTMisses); Exit; end;
@@ -89,7 +92,7 @@ begin
   if entry^.Bound = 0 then mask := 64
   else
   begin
-    if entry^.HistoryHash <> state.HistoryHash then Inc(mask, 1);
+    if entry^.HistoryHash <> ScoreHistoryHash(state, board.Rule50) then Inc(mask, 1);
     if entry^.Rule50 <> board.Rule50 then Inc(mask, 2);
     if {config} then Inc(mask, 4);
     if entry^.Depth > depth then Inc(mask, 8);
@@ -112,11 +115,11 @@ begin
 end;
 
 ''' + marker)
-    s = replace(s, '  entry^.HistoryHash := state.HistoryHash;', '''
+    s = replace(s, '  entry^.HistoryHash := ScoreHistoryHash(state, board.Rule50);', '''
   if Length(Suffix) <> Length(state.MoveTable^.Entries) then
     SetLength(Suffix, Length(state.MoveTable^.Entries));
   Suffix[index] := SuffixHash(state, board.Rule50);
-  entry^.HistoryHash := state.HistoryHash;''')
+  entry^.HistoryHash := ScoreHistoryHash(state, board.Rule50);''')
     s = replace(s, '    defend, hasWin,', '    mask, storedMove: integer;\n    defend, hasWin,')
     s = replace(s, '  if ProbeScore(board, depth, ply, alpha, beta, state, value) then Exit(value);',
                 '''  MeasureProbe(board, depth, ply, alpha, beta, state, mask, storedMove);
@@ -167,7 +170,12 @@ def main():
     parser.add_argument('release', type=Path)
     parser.add_argument('out', type=Path)
     parser.add_argument('--depth', type=int, default=6)
+    parser.add_argument('--reversible', action='store_true')
+    parser.add_argument('--no-lmr', action='store_true')
     args = parser.parse_args()
+    options = dict(ReversibleTT=str(args.reversible).lower())
+    if args.no_lmr:
+        options['LMR'] = 'false'
     out = args.out.resolve()
     out.mkdir(parents=True)
     instrument(out/'source')
@@ -179,7 +187,9 @@ def main():
     for name, pos in positions():
         results = []
         for engine in (args.release, profile):
-            row = run(engine, pos, f'go depth {args.depth}')
+            row = run(engine, pos, f'go depth {args.depth}', options=options)
+            if 'option name ReversibleTT type check default false' not in row['log']:
+                raise ValueError('Expected ReversibleTT support')
             it = list(iterations(row))
             if not it or it[-1][0] != args.depth:
                 raise ValueError(f'{name} did not finish')
@@ -191,7 +201,7 @@ def main():
         totals.update(probes=data['probes'], misses=data['misses'], nodes=it[-1][3])
         for key, counts in data['buckets'].items():
             buckets[key].update(counts)
-    summary = dict(depth=args.depth, positions=len(rows), **totals, buckets=buckets,
+    summary = dict(options=options, depth=args.depth, positions=len(rows), **totals, buckets=buckets,
                    sha256={str(p):sha(p) for p in (NET, args.release, profile, Path(__file__))})
     (out/'report.json').write_text(json.dumps(dict(summary=summary, rows=rows), indent=2))
     print(json.dumps(summary))
