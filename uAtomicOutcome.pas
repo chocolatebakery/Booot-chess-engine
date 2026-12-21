@@ -26,6 +26,10 @@ function AtomicOutcomeWithHistory(var board: TBoard; claimDraw: boolean;
 // Reuse the legal list when the caller must also search the position.
 function AtomicOutcomeWithLegalMoves(var board: TBoard; claimDraw: boolean;
   const previousKeys: array of Int64; var moves: TMoveList; out count: integer): TAtomicOutcome;
+// For ongoing positions, return the key computed before any root restriction.
+function AtomicSearchOutcome(var board: TBoard; claimDraw: boolean;
+  const previousKeys: array of Int64; var moves: TMoveList; out count: integer;
+  out key: Int64; tacticalOnly: boolean = false): TAtomicOutcome;
 // Invoke the evaluator only when no terminal result has been found.
 function AtomicScorePosition(var board: TBoard; ply: integer; claimFiftyMove: boolean;
   evaluator: TAtomicEvaluator; context: Pointer; out outcome: TAtomicOutcome): integer;
@@ -92,19 +96,27 @@ begin
 end;
 
 function AtomicOutcomeAndMoves(var board: TBoard; claimFiftyMove: boolean;
-  var moves: TMoveList; out count: integer): TAtomicOutcome;
-var us: integer;
+  var moves: TMoveList; out count: integer; tacticalOnly: boolean = false): TAtomicOutcome;
+var us: integer; hasMove: boolean;
 begin
   count := 0;
   us := board.SideToMove;
   if (board.KingSq[White] = NonSq) and (board.KingSq[Black] = NonSq) then Exit(aoInvalid);
   if board.KingSq[us] = NonSq then Exit(aoLoss);
   if board.KingSq[us xor 1] = NonSq then Exit(aoWin);
-  count := AtomicLegalMoves(board, moves);
-  if (count = 0) and AtomicInCheck(us, board) then Exit(aoCheckmate);
-  if AtomicInsufficientMaterial(White, board) and AtomicInsufficientMaterial(Black, board) then
-    Exit(aoInsufficientMaterial);
-  if count = 0 then Exit(aoStalemate);
+  if tacticalOnly then hasMove := AtomicQuiescenceMoves(board, moves, count)
+  else
+  begin
+    count := AtomicLegalMoves(board, moves);
+    hasMove := count > 0;
+  end;
+  if not hasMove and AtomicInCheck(us, board) then Exit(aoCheckmate);
+  // The side with a pawn or queen always has sufficient material. Only
+  // ambiguous endings need the original per-colour square scan.
+  if (board.Pieses[Pawn] or board.Pieses[Queen]) = 0 then
+    if AtomicInsufficientMaterial(White, board) and AtomicInsufficientMaterial(Black, board) then
+      Exit(aoInsufficientMaterial);
+  if not hasMove then Exit(aoStalemate);
   if board.Rule50 >= 150 then Exit(aoSeventyFiveMove);
   if claimFiftyMove and (board.Rule50 >= 100) then Exit(aoFiftyMove);
   Result := aoOngoing;
@@ -172,9 +184,17 @@ end;
 
 function AtomicOutcomeWithLegalMoves(var board: TBoard; claimDraw: boolean;
   const previousKeys: array of Int64; var moves: TMoveList; out count: integer): TAtomicOutcome;
-var key: Int64; i, repeats: integer;
+var key: Int64;
 begin
-  Result := AtomicOutcomeAndMoves(board, claimDraw, moves, count);
+  Result := AtomicSearchOutcome(board, claimDraw, previousKeys, moves, count, key);
+end;
+
+function AtomicSearchOutcome(var board: TBoard; claimDraw: boolean;
+  const previousKeys: array of Int64; var moves: TMoveList; out count: integer;
+  out key: Int64; tacticalOnly: boolean): TAtomicOutcome;
+var i, repeats: integer;
+begin
+  Result := AtomicOutcomeAndMoves(board, claimDraw, moves, count, tacticalOnly);
   if Result <> aoOngoing then Exit;
   key := RepetitionKeyWithMoves(board, moves, count);
   repeats := 0;

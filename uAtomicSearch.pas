@@ -112,6 +112,7 @@ end;
 function Search(var board: TBoard; depth, ply, alpha, beta: integer;
   var state: TSearchState): integer;
 var outcome: TAtomicOutcome; moves: TMoveList; count, i, value: integer; undo: TAtomicUndo;
+    repetitionKey: Int64;
 begin
   if state.PV <> nil then state.PV^.Lines[ply].Count := 0;
   if ((state.NodeLimit > 0) and (state.Nodes >= state.NodeLimit)) or
@@ -122,7 +123,7 @@ begin
   end;
   Inc(state.Nodes);
   if (state.PV <> nil) and (ply > state.PV^.SelDepth) then state.PV^.SelDepth := ply;
-  outcome := AtomicOutcomeWithHistory(board, true, Slice(state.History, state.HistoryLength));
+  outcome := AtomicSearchOutcome(board, true, Slice(state.History, state.HistoryLength), moves, count, repetitionKey);
   if outcome <> aoOngoing then Exit(OutcomeScore(outcome, ply));
   if (depth <= 0) or (ply >= AtomicSearchMaxPly) then
   begin
@@ -136,9 +137,8 @@ begin
       value := -AtomicMateScore + AtomicSearchMaxPly + 1;
     Exit(value);
   end;
-  count := AtomicLegalMoves(board, moves);
   OrderCaptures(board, moves, count);
-  state.History[state.HistoryLength] := AtomicRepetitionKey(board);
+  state.History[state.HistoryLength] := repetitionKey;
   Inc(state.HistoryLength);
   Result := -AtomicMateScore - 1;
   for i := 0 to count - 1 do
@@ -166,6 +166,7 @@ function AtomicSearchCore(var board: TBoard; depth: integer; nodeLimit: Int64;
   const allowedMoves: array of integer; net: PAtomicNetwork; pv: PAtomicPVTable): TAtomicSearchResult;
 var state: TSearchState; outcome: TAtomicOutcome; moves: TMoveList;
     count, i, j, kept, value, alpha: integer; undo: TAtomicUndo; allowed: boolean;
+    repetitionKey: Int64;
 begin
   FillChar(Result, SizeOf(Result), 0);
   FillChar(state, SizeOf(state), 0);
@@ -182,7 +183,7 @@ begin
      ((net = nil) and not Assigned(evaluator)) then Exit;
   state.HistoryLength := Length(previousKeys);
   for i := 0 to High(previousKeys) do state.History[i] := previousKeys[i];
-  outcome := AtomicOutcomeWithHistory(board, true, previousKeys);
+  outcome := AtomicSearchOutcome(board, true, previousKeys, moves, count, repetitionKey);
   Result.Outcome := outcome;
   if outcome <> aoOngoing then
   begin
@@ -190,7 +191,6 @@ begin
     Result.Complete := true;
     Exit;
   end;
-  count := AtomicLegalMoves(board, moves);
   if restrictRoot then
   begin
     kept := 0;
@@ -208,7 +208,7 @@ begin
   if net <> nil then AtomicNNRefresh(net^, board, state.Accumulators[0]);
   Result.Move := moves[0].move; // Safe fallback if the node budget is exhausted.
   Result.Score := -AtomicMateScore - 1;
-  state.History[state.HistoryLength] := AtomicRepetitionKey(board);
+  state.History[state.HistoryLength] := repetitionKey;
   Inc(state.HistoryLength);
   alpha := -AtomicMateScore - 1;
   for i := 0 to count - 1 do

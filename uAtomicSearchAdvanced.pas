@@ -513,6 +513,7 @@ var outcome: TAtomicOutcome; moves, oldQuiet, oldCaptures: TMoveList;
     count, i, j, move, value, searched, bestMove, originalAlpha, bonus,
     alphaMove, quietCount, captureCount, counterMove, reduction: integer;
     inCheck, quiescence, reduceMove, improving: boolean; undo: TAtomicUndo; previousHistoryHash: QWord;
+    repetitionKey: Int64;
 begin
   if state.PV <> nil then state.PV^.Lines[ply].Count := 0;
   if ((state.NodeLimit > 0) and (state.Nodes >= state.NodeLimit)) or
@@ -523,12 +524,15 @@ begin
   end;
   Inc(state.Nodes);
   if (state.PV <> nil) and (ply > state.PV^.SelDepth) then state.PV^.SelDepth := ply;
-  outcome := AtomicOutcomeWithLegalMoves(board, true, Slice(state.History, state.HistoryLength), moves, count);
+  quiescence := depth <= 0;
+  inCheck := AtomicInCheck(board.SideToMove, board);
+  outcome := AtomicSearchOutcome(board, true, Slice(state.History, state.HistoryLength),
+    moves, count, repetitionKey, quiescence and state.UseQuiescence and not inCheck);
   if outcome <> aoOngoing then Exit(ScoreOutcome(outcome, ply));
   if ply >= AtomicSearchMaxPly then
   begin
     // At the hard stack limit an unresolved check cannot use stand pat.
-    if state.UseQuiescence and AtomicInCheck(board.SideToMove, board) then Exit(0);
+    if state.UseQuiescence and inCheck then Exit(0);
     Exit(StaticScore(board, ply, state));
   end;
   if (depth <= 0) and not state.UseQuiescence then
@@ -537,8 +541,6 @@ begin
   if ProbeScore(board, depth, ply, alpha, beta, state, value) then Exit(value);
   originalAlpha := alpha;
 
-  quiescence := depth <= 0;
-  inCheck := AtomicInCheck(board.SideToMove, board);
   improving := true;
   if state.UseBoootImproving and not quiescence then
   begin
@@ -582,7 +584,7 @@ begin
   else
     OrderMoves(board, moves, count, TableMove(board, state.MoveTable), state.CaptureVictimWeight,
       ply, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts, inCheck, counterMove, state.CaptureHistory);
-  state.History[state.HistoryLength] := AtomicRepetitionKey(board);
+  state.History[state.HistoryLength] := repetitionKey;
   previousHistoryHash := state.HistoryHash;
   state.HistoryHash := NextHistoryHash(state.HistoryHash, state.History[state.HistoryLength]);
   Inc(state.HistoryLength);
@@ -749,6 +751,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   pv: PAtomicPVTable): TAtomicSearchResult;
 var state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
+    repetitionKey: Int64;
     undo: TAtomicUndo; allowed: boolean;
 begin
   FillChar(Result, SizeOf(Result), 0);
@@ -802,7 +805,7 @@ begin
     state.History[i] := previousKeys[i];
     state.HistoryHash := NextHistoryHash(state.HistoryHash, previousKeys[i]);
   end;
-  outcome := AtomicOutcomeWithLegalMoves(board, true, previousKeys, moves, count);
+  outcome := AtomicSearchOutcome(board, true, previousKeys, moves, count, repetitionKey);
   Result.Outcome := outcome;
   if outcome <> aoOngoing then
   begin
@@ -840,7 +843,7 @@ begin
   end;
   Result.Move := moves[0].move;
   Result.Score := -AtomicMateScore - 1;
-  state.History[state.HistoryLength] := AtomicRepetitionKey(board);
+  state.History[state.HistoryLength] := repetitionKey;
   state.HistoryHash := NextHistoryHash(state.HistoryHash, state.History[state.HistoryLength]);
   Inc(state.HistoryLength);
   // Results at or outside the window are bounds, not exact scores.
