@@ -16,6 +16,14 @@ const
   AtomicQuietHistoryLimit = 8192;
 
 type
+  TAtomicBlastOption = (abWin, abLMR, abQ);
+  TAtomicBlastOptions = set of TAtomicBlastOption;
+  TAtomicBlastConfig = record
+    Options: TAtomicBlastOptions;
+    Measure: boolean;
+    Wins, LMRCandidates, LMRThreats, QNodes, QDefences: Int64;
+  end;
+  PAtomicBlastConfig = ^TAtomicBlastConfig;
   TAtomicMoveEntry = record
     Key: Int64;
     Move: integer;
@@ -24,6 +32,7 @@ type
     Score, Depth, Rule50: integer;
     Bound: byte; // 0 empty, 1 exact, 2 lower, 3 upper
     Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty, BoootContinuationUpdates, CounterMoves, CaptureHistory, RootCaptureHistory, BoootLMR, BoootImproving: boolean;
+    BlastOptions: TAtomicBlastOptions;
   end;
   TAtomicMoveTable = record
     Entries: array of TAtomicMoveEntry;
@@ -80,11 +89,11 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   useRootCaptureHistory: boolean = false;
   rootBeta: integer = AtomicMateScore + 1;
   useBoootLMR: boolean = false; useBoootImproving: boolean = false;
-  pv: PAtomicPVTable = nil): TAtomicSearchResult;
+  pv: PAtomicPVTable = nil; blast: PAtomicBlastConfig = nil): TAtomicSearchResult;
 
 implementation
 
-uses SysUtils, uAtomicBoard, uAtomicSee, uBitBoards;
+uses SysUtils, uAtomicBoard, uAtomicSee, uBitBoards, uAtomicBlast;
 
 var BoootLMRTable: array[boolean, 1..64, 1..64] of byte;
 
@@ -203,6 +212,9 @@ end;
 type
   TAdvancedState = record
     PV: PAtomicPVTable;
+    BlastOptions: TAtomicBlastOptions;
+    Stats: PAtomicBlastConfig;
+    DefenceUsed: boolean;
     Nodes, NodeLimit: Int64;
     Aborted: boolean;
     History: array[0..AtomicSearchMaxHistory - 1] of Int64;
@@ -296,6 +308,7 @@ begin
      (entry^.LMR <> state.UseLMR) or
      (entry^.BoootLMR <> state.UseBoootLMR) or
      (entry^.BoootImproving <> state.UseBoootImproving) or
+     (entry^.BlastOptions <> state.BlastOptions) or
      (entry^.QuietHistory <> state.UseQuietHistory) or
      (entry^.KillerMoves <> state.UseKillerMoves) or
      (entry^.BoootOrdering <> state.UseBoootOrdering) or
@@ -329,6 +342,7 @@ begin
   entry^.LMR := state.UseLMR;
   entry^.BoootLMR := state.UseBoootLMR;
   entry^.BoootImproving := state.UseBoootImproving;
+  entry^.BlastOptions := state.BlastOptions;
   entry^.QuietHistory := state.UseQuietHistory;
   entry^.KillerMoves := state.UseKillerMoves;
   entry^.BoootOrdering := state.UseBoootOrdering;
@@ -514,6 +528,7 @@ var outcome: TAtomicOutcome; moves, oldQuiet, oldCaptures: TMoveList;
     alphaMove, quietCount, captureCount, counterMove, reduction: integer;
     inCheck, quiescence, reduceMove, improving: boolean; undo: TAtomicUndo; previousHistoryHash: QWord;
     repetitionKey: Int64; scope: TAtomicMoveScope;
+    defend, hasWin, measureLMR, checkWin: boolean; win: integer;
 begin
   if state.PV <> nil then state.PV^.Lines[ply].Count := 0;
   if ((state.NodeLimit > 0) and (state.Nodes >= state.NodeLimit)) or
@@ -525,6 +540,7 @@ begin
   Inc(state.Nodes);
   if (state.PV <> nil) and (ply > state.PV^.SelDepth) then state.PV^.SelDepth := ply;
   quiescence := depth <= 0;
+  if quiescence and (state.Stats <> nil) then Inc(state.Stats^.QNodes);
   inCheck := AtomicInCheck(board.SideToMove, board);
   scope := amsLegal;
   if not inCheck then
@@ -540,6 +556,26 @@ begin
     // At the hard stack limit an unresolved check cannot use stand pat.
     if state.UseQuiescence and inCheck then Exit(0);
     Exit(StaticScore(board, ply, state));
+  end;
+  // All scopes validate every capture, including EP. A capture of the
+  // enemy king's neighbour wins in one ply, even while in direct check.
+  measureLMR := (depth >= 3) and state.UseLMR and
+    ((abLMR in state.BlastOptions) or (state.Stats <> nil));
+  hasWin := false;
+  checkWin := (abWin in state.BlastOptions) or (quiescence and state.UseQuiescence and
+    (abQ in state.BlastOptions));
+  if checkWin or measureLMR then
+    hasWin := AtomicWinningCaptureInList(board, moves, count, win);
+  if hasWin and checkWin then
+  begin
+    if state.Stats <> nil then Inc(state.Stats^.Wins);
+    if state.PV <> nil then
+    begin
+      state.PV^.Lines[ply].Moves[0] := win;
+      state.PV^.Lines[ply].Count := 1;
+      if state.PV^.SelDepth <= ply then state.PV^.SelDepth := ply + 1;
+    end;
+    Exit(AtomicMateScore - ply - 1);
   end;
   if (depth <= 0) and not state.UseQuiescence then
     Exit(StaticScore(board, ply, state));
@@ -563,7 +599,17 @@ begin
   if (state.CounterMoves <> nil) and (ply > 0) and not inCheck and not quiescence then
     counterMove := AtomicCounterMove(state.CounterMoves^, state.Contexts[ply - 1]);
   Result := -AtomicMateScore - 1;
-  if quiescence and not inCheck then
+  // One extra defensive turn per quiescence path. Search all legal replies
+  // (including counter-wins and draws) without treating the threat as check.
+  defend := (scope = amsTactical) and (abQ in state.BlastOptions) and
+    not state.DefenceUsed and AtomicUnderBlastThreat(board);
+  if defend then
+  begin
+    count := AtomicLegalMoves(board, moves);
+    if state.Stats <> nil then Inc(state.Stats^.QDefences);
+    state.DefenceUsed := true;
+  end
+  else if quiescence and not inCheck then
   begin
     Result := StaticScore(board, ply, state);
     if Result >= beta then Exit;
@@ -624,6 +670,17 @@ begin
       else reduction := 1;
       if reduction > depth - 2 then reduction := depth - 2;
       reduceMove := reduction > 0;
+    end;
+    if reduceMove and measureLMR then
+    begin
+      if state.Stats <> nil then Inc(state.Stats^.LMRCandidates);
+      // The move is already made. A newly opened line can be as decisive
+      // as an attack by the piece that moved.
+      if not hasWin and AtomicUnderBlastThreat(board) then
+      begin
+        if state.Stats <> nil then Inc(state.Stats^.LMRThreats);
+        if abLMR in state.BlastOptions then reduceMove := false;
+      end;
     end;
     if state.UsePVS and not quiescence and (searched > 0) then
     begin
@@ -719,6 +776,7 @@ begin
     end;
   end;
   Dec(state.HistoryLength);
+  if defend then state.DefenceUsed := false;
   state.HistoryHash := previousHistoryHash;
   if not state.Aborted then
   begin
@@ -748,7 +806,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   useContinuationCapturePenalty, useBoootContinuationUpdates: boolean;
   counterMoves: PAtomicCounterMoves; captureHistory: PAtomicCaptureHistory;
   useRootCaptureHistory: boolean; rootBeta: integer; useBoootLMR, useBoootImproving: boolean;
-  pv: PAtomicPVTable): TAtomicSearchResult;
+  pv: PAtomicPVTable; blast: PAtomicBlastConfig): TAtomicSearchResult;
 var state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
     repetitionKey: Int64;
@@ -757,6 +815,11 @@ begin
   FillChar(Result, SizeOf(Result), 0);
   FillChar(state, SizeOf(state), 0);
   state.PV := pv;
+  if blast <> nil then
+  begin
+    state.BlastOptions := blast^.Options;
+    if blast^.Measure then state.Stats := blast;
+  end;
   if pv <> nil then begin pv^.Lines[0].Count := 0; pv^.SelDepth := 0; end;
   if lmrStats <> nil then FillChar(lmrStats^, SizeOf(lmrStats^), 0);
   if (depth < 1) or (depth > AtomicSearchMaxPly) or
@@ -825,6 +888,21 @@ begin
     end;
     count := kept;
     if count = 0 then begin Result.Complete := true; Exit; end;
+  end;
+  // Restrict first: a winning promotion excluded by searchmoves must not
+  // displace the caller's chosen underpromotion or a parallel root group.
+  if (abWin in state.BlastOptions) and AtomicWinningCaptureInList(board, moves, count, Result.Move) then
+  begin
+    if state.Stats <> nil then Inc(state.Stats^.Wins);
+    Result.Score := AtomicMateScore - 1;
+    Result.Complete := true;
+    if pv <> nil then
+    begin
+      pv^.SelDepth := 1;
+      Result.PV.Count := 1;
+      Result.PV.Moves[0] := Result.Move;
+    end;
+    Exit;
   end;
   if state.UseBoootOrdering then
     AtomicPhasedOrderMoves(board, moves, count, TableMove(board, state.MoveTable),

@@ -106,7 +106,7 @@ end.
         ('    Exit(aoInsufficientMaterial);', '    begin SampleStop(2); Exit(aoInsufficientMaterial); end; SampleStop(2);'),
     ])
     edit('SearchAdvanced', [
-        ('uses SysUtils, uAtomicBoard, uAtomicSee, uBitBoards;', 'uses SysUtils, uAtomicBoard, uAtomicSee, uBitBoards, uCost;'),
+        ('uses SysUtils, uAtomicBoard, uAtomicSee, uBitBoards', 'uses SysUtils, uAtomicBoard, uAtomicSee, uBitBoards, uCost'),
         ('  Inc(state.Nodes);', '  Inc(state.Nodes); Inc(cnt_nodes); if depth <= 0 then Inc(cnt_qnodes);'),
         ('    Result := AtomicNNEvaluate(state.Net^, board, state.Accumulators[ply])',
          '    begin Inc(cnt_nn_eval); SampleStart(3); Result := AtomicNNEvaluate(state.Net^, board, state.Accumulators[ply]); SampleStop(3); end'),

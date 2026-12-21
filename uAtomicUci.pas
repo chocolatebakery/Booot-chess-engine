@@ -9,7 +9,7 @@ procedure AtomicUciMain;
 implementation
 
 uses Classes, SysUtils, SyncObjs, uBoard, uAtomicBoard, uAtomicOutcome, uAtomicSearch,
-  uAtomicSearchAdvanced, uAtomicNNUE, uAtomicContinuation, uAtomicCaptureHistory, uAtomicOpenBench;
+  uAtomicSearchAdvanced, uAtomicNNUE, uAtomicContinuation, uAtomicCaptureHistory, uAtomicOpenBench, uAtomicBlast;
 
 const
   StartFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -38,6 +38,7 @@ type
     FUseAspiration: boolean;
     FUseAspirationFailHighReduction: boolean;
     FUseBoootLMR, FUseBoootImproving, FUseGroupedTT: boolean;
+    FBlast: TAtomicBlastConfig;
     FMoveTable: PAtomicMoveTable;
     FQuietHistory: TAtomicQuietHistory;
     FKillerMoves: TAtomicKillerMoves;
@@ -88,6 +89,7 @@ type
     FCaptureHistory: PAtomicCaptureHistory;
     FContinuation: PAtomicContinuationHistory;
     FResult: TAtomicSearchResult;
+    FBlast: TAtomicBlastConfig;
     FPV: TAtomicPVTable;
     FError: string;
   protected
@@ -259,6 +261,11 @@ end;
 procedure TSearchWorker.ReportStop(nodes: Int64);
 begin
   if not FDiagnostics then Exit;
+  if FBlast.Measure then
+    SendLine('info string blast wins ' + IntToStr(FBlast.Wins) +
+      ' lmr_candidates ' + IntToStr(FBlast.LMRCandidates) +
+      ' lmr_threats ' + IntToStr(FBlast.LMRThreats) +
+      ' qnodes ' + IntToStr(FBlast.QNodes) + ' qdefences ' + IntToStr(FBlast.QDefences));
   if FStopReason = '' then
   begin
     if FCompletedDepth = FDepth then FStopReason := 'depth'
@@ -296,6 +303,8 @@ begin
   inherited Create(true);
   FreeOnTerminate := false;
   FOwner := owner;
+  FBlast.Options := owner.FBlast.Options;
+  FBlast.Measure := owner.FBlast.Measure;
   FBoard := owner.FBoard;
   FKeys := Copy(owner.FKeys, 0, Length(owner.FKeys));
   FMoves := Copy(moves, 0, Length(moves));
@@ -317,7 +326,7 @@ begin
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, true, true,
         FTable, FOwner.FCaptureVictimWeight, FRootAlpha, FOwner.FUseLMR, nil,
         FOwner.FUseQuietHistory, FQuietHistory, FOwner.FUseKillerMoves, FKillerMoves,
-        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV)
+        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast)
     else
       FResult := AtomicNNSearchRestricted(FBoard, FDepth, 0, FKeys,
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, @FPV);
@@ -379,6 +388,23 @@ begin
     SendLine('bestmove 0000');
     Exit;
   end;
+  if (abWin in FBlast.Options) and AtomicWinningCaptureInList(FBoard, rootMoves, count, bestMove) then
+  begin
+    BeginIteration(1);
+    FSelDepth := 1;
+    Inc(FBlast.Wins);
+    FillChar(resultAtDepth, SizeOf(resultAtDepth), 0);
+    resultAtDepth.Complete := true;
+    resultAtDepth.Move := bestMove;
+    resultAtDepth.Score := AtomicMateScore - 1;
+    resultAtDepth.PV.Count := 1;
+    resultAtDepth.PV.Moves[0] := bestMove;
+    ReportIteration(1, 0, resultAtDepth);
+    FStopReason := 'mate';
+    ReportStop(0);
+    SendLine('bestmove ' + StringMove(bestMove));
+    Exit;
+  end;
   bestMove := rootMoves[0].move;
   workerCount := FThreads;
   if workerCount > count - 1 then workerCount := count - 1;
@@ -429,7 +455,7 @@ begin
           FNet, ShouldStopParallelSearch, Self, true, [firstMove], true, true,
           FMoveTable, FCaptureVictimWeight, -AtomicMateScore - 1, FUseLMR, nil,
           FUseQuietHistory, @FQuietHistory, FUseKillerMoves, @FKillerMoves, FUseBoootOrdering,
-          rootContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, rootCounter, rootCapture, false, AtomicMateScore + 1, FUseBoootLMR, FUseBoootImproving, @FPV)
+          rootContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, rootCounter, rootCapture, false, AtomicMateScore + 1, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, 0, FKeys,
           FNet, ShouldStopParallelSearch, Self, true, [firstMove], @FPV);
@@ -484,6 +510,14 @@ begin
         for i := 0 to workerCount - 1 do
         begin
           Inc(totalNodes, tasks[i].FResult.Nodes);
+          if FBlast.Measure then
+          begin
+            Inc(FBlast.Wins, tasks[i].FBlast.Wins);
+            Inc(FBlast.LMRCandidates, tasks[i].FBlast.LMRCandidates);
+            Inc(FBlast.LMRThreats, tasks[i].FBlast.LMRThreats);
+            Inc(FBlast.QNodes, tasks[i].FBlast.QNodes);
+            Inc(FBlast.QDefences, tasks[i].FBlast.QDefences);
+          end;
           if tasks[i].FPV.SelDepth > FSelDepth then FSelDepth := tasks[i].FPV.SelDepth;
           if tasks[i].FError <> '' then
           begin
@@ -624,7 +658,7 @@ begin
         resultAtDepth := AtomicAdvancedSearch(FBoard, attemptDepth, remaining, FKeys, nil, nil,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
           FCaptureVictimWeight, rootAlpha, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
-          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV)
+          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, remaining, FKeys,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, @FPV);
@@ -671,6 +705,8 @@ begin
     lastScore := resultAtDepth.Score;
     ReportIteration(depth, totalNodes, resultAtDepth);
     if (resultAtDepth.Outcome <> aoOngoing) or (bestMove = 0) then Break;
+    if (abWin in FBlast.Options) and (lastScore = AtomicMateScore - 1) then
+    begin FStopReason := 'mate'; Break; end;
   end;
   ReportStop(totalNodes);
   // A stop can arrive before depth 1 starts: still produce a legal move when
@@ -889,6 +925,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     depth: integer; nodes, remaining, incTime, moveTime, timeBudget, depthValue: Int64; deadline: QWord;
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
     useCounterMoves, diagnostics: boolean;
+    blastOptions: TAtomicBlastOptions; blastOption: TAtomicBlastOption;
     useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT: boolean;
     net, newNet: PAtomicNetwork; filename, error: string; i, valueIndex, captureVictimWeight, paramValue, searchThreads, hashMB: integer;
     accumulator: TAtomicAccumulator; outcome: TAtomicOutcome;
@@ -914,6 +951,7 @@ begin
   useBoootLMR := true;
   useBoootImproving := false;
   useGroupedTT := false;
+  blastOptions := [];
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
   captureVictimWeight := AtomicCaptureVictimWeightDefault;
@@ -944,6 +982,9 @@ begin
         SendLine('option name LMR type check default true');
         SendLine('option name BoootLMR type check default true');
         SendLine('option name BoootImproving type check default false');
+        SendLine('option name BlastWin type check default false');
+        SendLine('option name BlastLMR type check default false');
+        SendLine('option name BlastQ type check default false');
         SendLine('option name GroupedTT type check default false');
         SendLine('option name SearchDiagnostics type check default false');
         SendLine('option name QuietHistory type check default true');
@@ -969,6 +1010,19 @@ begin
               (words[1] = 'name') and (LowerCase(words[2]) = 'searchdiagnostics') and
               (LowerCase(words[3]) = 'value') then
         diagnostics := LowerCase(words[4]) = 'true'
+      else if (words[0] = 'setoption') and (words.Count = 5) and
+              (words[1] = 'name') and (LowerCase(words[3]) = 'value') and
+              ((LowerCase(words[2]) = 'blastwin') or (LowerCase(words[2]) = 'blastlmr') or
+               (LowerCase(words[2]) = 'blastq')) and
+              ((LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false')) then
+      begin
+        StopWorker(worker);
+        if LowerCase(words[2]) = 'blastwin' then blastOption := abWin
+        else if LowerCase(words[2]) = 'blastlmr' then blastOption := abLMR
+        else blastOption := abQ;
+        if LowerCase(words[4]) = 'true' then Include(blastOptions, blastOption)
+        else Exclude(blastOptions, blastOption);
+      end
       else if (words[0] = 'setoption') and (words.Count >= 5) and
               (words[1] = 'name') and (LowerCase(words[2]) = 'groupedtt') and
               (LowerCase(words[3]) = 'value') then
@@ -1273,6 +1327,8 @@ begin
           advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates,
           captureVictimWeight, searchThreads, hashMB, useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT);
         worker.FDiagnostics := diagnostics;
+        if advanced then worker.FBlast.Options := blastOptions;
+        worker.FBlast.Measure := diagnostics and advanced;
         if deadline <> 0 then worker.FStartTime := deadline - QWord(timeBudget)
         else worker.FStartTime := GetTickCount64;
         worker.Start;
