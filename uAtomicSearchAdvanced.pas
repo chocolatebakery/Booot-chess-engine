@@ -79,7 +79,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   captureHistory: PAtomicCaptureHistory = nil;
   useRootCaptureHistory: boolean = false;
   rootBeta: integer = AtomicMateScore + 1;
-  useBoootLMR: boolean = false; useBoootImproving: boolean = false): TAtomicSearchResult;
+  useBoootLMR: boolean = false; useBoootImproving: boolean = false;
+  pv: PAtomicPVTable = nil): TAtomicSearchResult;
 
 implementation
 
@@ -201,6 +202,7 @@ end;
 
 type
   TAdvancedState = record
+    PV: PAtomicPVTable;
     Nodes, NodeLimit: Int64;
     Aborted: boolean;
     History: array[0..AtomicSearchMaxHistory - 1] of Int64;
@@ -512,6 +514,7 @@ var outcome: TAtomicOutcome; moves, oldQuiet, oldCaptures: TMoveList;
     alphaMove, quietCount, captureCount, counterMove, reduction: integer;
     inCheck, quiescence, reduceMove, improving: boolean; undo: TAtomicUndo; previousHistoryHash: QWord;
 begin
+  if state.PV <> nil then state.PV^.Lines[ply].Count := 0;
   if ((state.NodeLimit > 0) and (state.Nodes >= state.NodeLimit)) or
      (Assigned(state.Stop) and state.Stop(state.StopContext)) then
   begin
@@ -519,6 +522,7 @@ begin
     Exit(0);
   end;
   Inc(state.Nodes);
+  if (state.PV <> nil) and (ply > state.PV^.SelDepth) then state.PV^.SelDepth := ply;
   outcome := AtomicOutcomeWithLegalMoves(board, true, Slice(state.History, state.HistoryLength), moves, count);
   if outcome <> aoOngoing then Exit(ScoreOutcome(outcome, ply));
   if ply >= AtomicSearchMaxPly then
@@ -646,7 +650,14 @@ begin
     if state.Aborted then Break;
     Inc(searched);
     if value > Result then begin Result := value; bestMove := move; end;
-    if value > alpha then begin alpha := value; alphaMove := move; end;
+    if value > alpha then
+    begin
+      // A null-window result cannot lie strictly between alpha and beta.
+      // PVS has already repeated an in-window improvement at full depth.
+      if (state.PV <> nil) and (value < beta) then AtomicExtendPV(state.PV^, ply, move);
+      alpha := value;
+      alphaMove := move;
+    end;
     if alpha >= beta then
     begin
       // Conservative first experiment: learn from searched quiet cutoffs.
@@ -734,13 +745,16 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   continuation: PAtomicContinuationHistory; useBoootContinuationBonus,
   useContinuationCapturePenalty, useBoootContinuationUpdates: boolean;
   counterMoves: PAtomicCounterMoves; captureHistory: PAtomicCaptureHistory;
-  useRootCaptureHistory: boolean; rootBeta: integer; useBoootLMR, useBoootImproving: boolean): TAtomicSearchResult;
+  useRootCaptureHistory: boolean; rootBeta: integer; useBoootLMR, useBoootImproving: boolean;
+  pv: PAtomicPVTable): TAtomicSearchResult;
 var state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
     undo: TAtomicUndo; allowed: boolean;
 begin
   FillChar(Result, SizeOf(Result), 0);
   FillChar(state, SizeOf(state), 0);
+  state.PV := pv;
+  if pv <> nil then begin pv^.Lines[0].Count := 0; pv^.SelDepth := 0; end;
   if lmrStats <> nil then FillChar(lmrStats^, SizeOf(lmrStats^), 0);
   if (depth < 1) or (depth > AtomicSearchMaxPly) or
      (Length(previousKeys) + AtomicSearchMaxPly + 1 > AtomicSearchMaxHistory) or
@@ -859,7 +873,12 @@ begin
     if state.Aborted then Break;
     Inc(searched);
     if value > Result.Score then begin Result.Move := moves[i].move; Result.Score := value; end;
-    if value > alpha then begin alpha := value; alphaMove := moves[i].move; end;
+    if value > alpha then
+    begin
+      if (pv <> nil) and (value < rootBeta) then AtomicExtendPV(pv^, 0, moves[i].move);
+      alpha := value;
+      alphaMove := moves[i].move;
+    end;
     if alpha >= rootBeta then Break;
     // As in Booot, keep captures that did not improve alpha when searched.
     if state.UseRootCaptureHistory and (moves[i].move <> alphaMove) and
@@ -871,6 +890,8 @@ begin
   end;
   Result.Nodes := state.Nodes;
   Result.Complete := not state.Aborted;
+  if Result.Complete and (pv <> nil) and (Result.Score > rootAlpha) and (Result.Score < rootBeta) then
+    Result.PV := pv^.Lines[0];
   // Never update from an interrupted search or an upper-bound-only fail-low.
   if Result.Complete and state.UseRootCaptureHistory and (alphaMove <> 0) then
     AtomicBoootUpdateCaptures(state.CaptureHistory^, board, alphaMove, depth,
