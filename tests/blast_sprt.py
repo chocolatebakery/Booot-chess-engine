@@ -1,4 +1,4 @@
-"""Local paired BlastWin or TT SPRT with v17 and Fairy adjudication checks."""
+"""Local paired search SPRT with v17 and Fairy adjudication checks."""
 import argparse
 from collections import defaultdict
 import json
@@ -18,13 +18,23 @@ from grouped_tt_sprt import DEFAULT_CUTE, FAIRY, check_log, sha
 
 BASE = ROOT / 'build/search_blast'
 NAMES = {'BlastWin': ('WinOn', 'WinOff'), 'ReversibleTT': ('TTOn', 'TTOff'),
-         'PersistentTT': ('PersistOn', 'PersistOff')}
+         'PersistentTT': ('PersistOn', 'PersistOff'), 'NullMovePruning': ('NmpOn', 'NmpOff')}
 TC = '5+0.1'
 COMMON = dict(Threads=1, Hash=16, SearchMode='atomic', LMR='true', BoootLMR='true',
               QuietHistory='true', KillerMoves='false', BlastLMR='false', BlastQ='false')
 
 
+def setting(option, enabled):
+    if option == 'NullMovePruning':
+        return 'on' if enabled else 'off'
+    return str(enabled).lower()
+
+
 def common(option):
+    if option == 'NullMovePruning':
+        return dict(COMMON, BlastWin='false', GroupedTT='false', ReversibleTT='false',
+                    PersistentTT='false', DeeperTT='off', ReverseFutility='false',
+                    MateDistancePruning='false', BoootImproving='false', SearchDiagnostics='false')
     if option == 'PersistentTT':
         return dict(COMMON, BlastWin='false', GroupedTT='false', ReversibleTT='false', DeeperTT='off')
     return dict(COMMON, BlastWin='false', GroupedTT='false') if option == 'ReversibleTT' else COMMON
@@ -59,7 +69,7 @@ def validate_log(text, net, n, option='BlastWin'):
         loaded[(who, idx)].add(path.strip())
     for (who, idx), options in workers.items():
         expected = dict(common(option), EvalFile=str(net), UCI_Variant='atomic')
-        expected[option] = str(who == on).lower()
+        expected[option] = setting(option, who == on)
         for key, value in expected.items():
             if options.get(key) != str(value):
                 raise ValueError(f'{who}({idx}) unexpected {key}: {options.get(key)}')
@@ -212,8 +222,8 @@ def launch(paths, batch, prefix, concurrency, option='BlastWin'):
     cmd = [str(paths['cute']), '-debug', '-variant', 'atomic', '-openings', f'file={book}',
            'format=pgn', 'order=sequential', 'plies=8', '-repeat', '-games', '2',
            '-rounds', str(len(batch)), '-concurrency', str(concurrency), '-recover',
-           '-engine', 'name='+on, 'cmd='+str(paths['engine']), f'option.{option}=true',
-           '-engine', 'name='+off, 'cmd='+str(paths['engine']), f'option.{option}=false',
+           '-engine', 'name='+on, 'cmd='+str(paths['engine']), f'option.{option}={setting(option, True)}',
+           '-engine', 'name='+off, 'cmd='+str(paths['engine']), f'option.{option}={setting(option, False)}',
            '-each', 'proto=uci', 'tc='+TC, *[f'option.{k}={v}' for k,v in common(option).items()],
            'option.EvalFile='+str(paths['net']), '-pgnout', str(pgn)]
     prefix.with_suffix('.cmd.txt').write_text(subprocess.list2cmdline(cmd), encoding='utf8')
@@ -244,7 +254,11 @@ def main():
         paths['engine'] = ROOT/'build/search_tt2/release/booot_atomic.exe'
     elif option == 'PersistentTT':
         paths['engine'] = ROOT/'build/search_tt4/candidate/booot_atomic.exe'
+    elif option == 'NullMovePruning':
+        paths['engine'] = ROOT/'build/search_nmp/release/booot_atomic.exe'
     hashes = {k:sha(p) for k,p in paths.items()}
+    if option == 'NullMovePruning' and hashes['engine'] != 'b197543efb1eefd0f4e238266e4ff1a3fa49458b7292cf64fab0cb4ca1f233da':
+        raise ValueError('Expected NMP candidate')
     if option == 'PersistentTT' and hashes['engine'] != 'b103f87036468decb267820ef7f38f498b88aa09c52739c0c1eb114899c056ae':
         raise ValueError('Expected TT-4 candidate')
     if option == 'ReversibleTT' and hashes['engine'] != '8cf3f381f9a84e705f24a97cbccc8056052e83f83e73bdc3946a33cc70c98d2f':
@@ -258,7 +272,8 @@ def main():
         raise ValueError('Expected the 604 distinct openings, last four for smoke only')
     book = book[600:] if args.smoke else book[:600]
     manifest = dict(paths={k:str(p) for k,p in paths.items()}, sha256=hashes, tc=TC, common=common(option),
-                    candidate=option+'=true', baseline=option+'=false', max_pairs=len(book), batch_pairs=min(30,len(book)),
+                    candidate=option+'='+setting(option, True), baseline=option+'='+setting(option, False),
+                    max_pairs=len(book), batch_pairs=min(30,len(book)),
                     concurrency=args.concurrency, elo0=0, elo1=10, alpha=.05, beta=.05,
                     model='logistic pentanomial', boundary_check='after each complete batch',
                     limit='inconclusive_max_pairs', openings='first 600, 8 plies, reversed colours')

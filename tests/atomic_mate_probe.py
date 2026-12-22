@@ -38,8 +38,17 @@ def rfp_counters(row):
     return results
 
 
+def nmp_counters(row):
+    line, = [x for x in row['log'] if x.startswith('info string nmp ')]
+    parts = line.split()[3:]
+    return dict(zip(parts[::2], map(int, parts[1::2]), strict=True))
+
+
 def sample(session, cases, go, enabled, diagnostics, option='MateDistancePruning'):
-    session.send(f'setoption name {option} value {str(enabled).lower()}')
+    mode = str(enabled).lower()
+    if option == 'NullMovePruning':
+        mode = 'on' if enabled else 'off'
+    session.send(f'setoption name {option} value {mode}')
     session.send(f'setoption name SearchDiagnostics value {str(diagnostics).lower()}')
     rows = {}
     for name, pos in cases:
@@ -47,7 +56,14 @@ def sample(session, cases, go, enabled, diagnostics, option='MateDistancePruning
         if not row['trace'] or (go.startswith('go depth ') and
                                 row['trace'][-1][0] != int(go.split()[2])):
             raise RuntimeError((name, row))
-        if diagnostics and option == 'ReverseFutility':
+        if diagnostics and option == 'NullMovePruning':
+            if enabled:
+                row['nmp'] = nmp_counters(row)
+                if row['nmp']['mode'] != 2:
+                    raise RuntimeError('wrong null move mode')
+            elif any(x.startswith('info string nmp ') for x in row['log']):
+                raise RuntimeError('null move pruning still active')
+        elif diagnostics and option == 'ReverseFutility':
             row['rfp'] = rfp_counters(row)
             if any(d['enabled'] != int(enabled) for d in row['rfp'].values()):
                 raise RuntimeError('wrong pruning mode')
@@ -65,7 +81,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine', type=Path)
     parser.add_argument('out', type=Path)
-    parser.add_argument('--option', choices=['MateDistancePruning', 'ReverseFutility'],
+    parser.add_argument('--option', choices=['MateDistancePruning', 'ReverseFutility', 'NullMovePruning'],
                         default='MateDistancePruning')
     args = parser.parse_args()
     args.out.mkdir(parents=True)
@@ -94,6 +110,11 @@ def main():
                             raise AssertionError((name, off['trace'], on['trace']))
                 if i < 0:
                     for k, rows in pair.items():
+                        if args.option == 'NullMovePruning':
+                            if k == 'on':
+                                print(label, k, {f: sum(r['nmp'][f] for r in rows.values())
+                                      for f in ('attempts', 'probe_nodes', 'cutoffs')}, flush=True)
+                            continue
                         if args.option == 'ReverseFutility':
                             for d in (1, 2):
                                 print(label, k, d, {f: sum(r['rfp'][d][f] for r in rows.values())

@@ -33,6 +33,8 @@ begin
       entry.Depth := AtomicSearchMaxPly;
       entry.Rule50 := 99;
       entry.Bound := 3;
+      entry.NullMove := true;
+      entry.ReverseFutility := true;
       entry.Quiescence := true;
       entry.ContinuationCapturePenalty := true;
       entry.BoootImproving := true;
@@ -40,12 +42,15 @@ begin
       table^.Entries[index] := entry;
       table^.Entries[index].LMR := true;
       table^.Entries[index].LMR := false;
+      table^.Entries[index].Bound := 0;
+      table^.Entries[index].Bound := 3;
       Require(CompareMem(@entry, @table^.Entries[index], SizeOf(entry)), 'overlapping flags');
       Require((entry.Score = -AtomicMateScore + i) and (entry.Move = $7FFFFFF0 + i) and
         (entry.HistoryHash = High(QWord) - QWord(i)) and (entry.Key = key) and
         (entry.Age = 255) and (entry.ScoreAge = 254) and (entry.Bound = 3) and
         (entry.Depth = AtomicSearchMaxPly) and (entry.Rule50 = 99) and
-        entry.Quiescence and entry.ContinuationCapturePenalty and entry.BoootImproving and
+        entry.NullMove and entry.ReverseFutility and entry.Quiescence and
+        entry.ContinuationCapturePenalty and entry.BoootImproving and
         (entry.BlastOptions = [abWin, abQ]), 'entry round trip');
     end;
     for i := 0 to 3 do

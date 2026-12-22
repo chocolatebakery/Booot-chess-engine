@@ -40,6 +40,16 @@ type
     ByDepth: array[1..AtomicRFPMaxDepth] of TAtomicRFPStats;
   end;
   PAtomicRFP = ^TAtomicRFP;
+  TAtomicNMPMode = (nmOff, nmAudit, nmOn);
+  TAtomicNMP = record
+    Mode: TAtomicNMPMode;
+    Attempts, ProbeNodes, Rechecks, Cutoffs, Verified, Misses, LostMates: Int64;
+    Sample: record
+      Depth, Beta, NullScore, Score, Best: integer;
+      Path: TAtomicPVLine;
+    end;
+  end;
+  PAtomicNMP = ^TAtomicNMP;
   // Keep the 64-bit keys and 32-bit values naturally aligned. Only the
   // option booleans need individual bits. FPC uses 32 bytes per entry.
   TAtomicMoveEntry = {$IFDEF FPC}bitpacked{$ENDIF} record
@@ -50,7 +60,8 @@ type
     Age, ScoreAge: byte;
     // Search depth is at most 64. Rule50 >= 100 is terminal before probing.
     Depth, Rule50: byte;
-    Bound: byte; // 0 empty, 1 exact, 2 lower, 3 upper
+    Bound: 0..3; // 0 empty, 1 exact, 2 lower, 3 upper
+    NullMove: boolean;
     Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty, BoootContinuationUpdates, CounterMoves, CaptureHistory, RootCaptureHistory, BoootLMR, BoootImproving, MatePruning, ReverseFutility: boolean;
     BlastOptions: TAtomicBlastOptions;
   end;
@@ -117,7 +128,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   rootBeta: integer = AtomicMateScore + 1;
   useBoootLMR: boolean = false; useBoootImproving: boolean = false;
   pv: PAtomicPVTable = nil; blast: PAtomicBlastConfig = nil;
-  matePruning: PAtomicMatePruning = nil; rfp: PAtomicRFP = nil): TAtomicSearchResult;
+  matePruning: PAtomicMatePruning = nil; rfp: PAtomicRFP = nil;
+  nmp: PAtomicNMP = nil): TAtomicSearchResult;
 
 implementation
 
@@ -266,7 +278,12 @@ begin
 end;
 
 type
+  PAdvancedState = ^TAdvancedState;
   TAdvancedState = record
+    Probe: PAdvancedState;
+    NMP: PAtomicNMP;
+    UseNMP, NullTerminal, TrackPath: boolean;
+    NullPly: integer;
     PV: PAtomicPVTable;
     BlastOptions: TAtomicBlastOptions;
     Stats: PAtomicBlastConfig;
@@ -384,6 +401,7 @@ begin
      (entry^.BoootImproving <> state.UseBoootImproving) or
      (entry^.MatePruning <> state.UseMatePruning) or
      (entry^.ReverseFutility <> state.UseRFP) or
+     (entry^.NullMove <> state.UseNMP) or
      (entry^.BlastOptions <> state.BlastOptions) or
      (entry^.QuietHistory <> state.UseQuietHistory) or
      (entry^.KillerMoves <> state.UseKillerMoves) or
@@ -437,6 +455,7 @@ begin
   entry^.BoootImproving := state.UseBoootImproving;
   entry^.MatePruning := state.UseMatePruning;
   entry^.ReverseFutility := state.UseRFP;
+  entry^.NullMove := state.UseNMP;
   entry^.BlastOptions := state.BlastOptions;
   entry^.QuietHistory := state.UseQuietHistory;
   entry^.KillerMoves := state.UseKillerMoves;
@@ -616,12 +635,26 @@ begin
     Result := -AtomicMateScore + AtomicSearchMaxPly + 1;
 end;
 
+function EnoughPruningMaterial(const board: TBoard): boolean;
+var i: integer; pieces: TBitBoard;
+begin
+  Result := false;
+  // Keep sparse endings out of this experiment. Require at least two
+  // non-pawn pieces besides the king on each side.
+  for i := White to Black do
+  begin
+    pieces := board.Occupancy[i] and not (board.Pieses[Pawn] or Only[board.KingSq[i]]);
+    if (pieces = 0) or ((pieces and (pieces - 1)) = 0) then Exit;
+  end;
+  Result := true;
+end;
+
 // Booot Statix (uSearch.pas): favour improving positions, and do not
 // bypass a quiet hash move. The Atomic pilot is limited to shallow nodes.
 function ReverseFutilityCandidate(var board: TBoard; const moves: TMoveList;
   count, hashMove, depth, ply, alpha, beta: integer; const state: TAdvancedState): boolean;
 const StatixMargin = 80;
-var margin, i: integer; pieces: TBitBoard;
+var margin, i: integer;
 begin
   Result := false;
   if (depth > AtomicRFPMaxDepth) or (beta <> alpha + 1) or
@@ -633,13 +666,7 @@ begin
   if (ply >= 2) and (state.StaticEvaluations[ply] > state.StaticEvaluations[ply - 2]) then
     Dec(margin, StatixMargin);
   if state.StaticEvaluations[ply] - margin < beta then Exit;
-  // Keep sparse endings out of this experiment. Require at least two
-  // non-pawn pieces besides the king on each side.
-  for i := White to Black do
-  begin
-    pieces := board.Occupancy[i] and not (board.Pieses[Pawn] or Only[board.KingSq[i]]);
-    if (pieces = 0) or ((pieces and (pieces - 1)) = 0) then Exit;
-  end;
+  if not EnoughPruningMaterial(board) then Exit;
   // amsDeferredQuiets already validated every capture and promotion.
   // This includes winning explosions and apparently losing sacrifices.
   for i := 0 to count - 1 do
@@ -665,13 +692,139 @@ begin
 end;
 
 function Search(var board: TBoard; depth, ply, alpha, beta: integer;
+  var state: TAdvancedState): integer; forward;
+
+// Deferred quiets can be illegal. Require two actual choices before
+// assuming that the side to move can afford to lose a tempo.
+function NullMoveSafe(var board: TBoard; const moves: TMoveList; count: integer): boolean;
+var i, move, legal, win: integer; undo: TAtomicUndo;
+begin
+  Result := false;
+  if (count < 2) or (board.Rule50 >= 90) or
+     ((KingAttacks[board.KingSq[White]] and Only[board.KingSq[Black]]) <> 0) or
+     not EnoughPruningMaterial(board) or AtomicUnderBlastThreat(board) or
+     AtomicWinningCaptureInList(board, moves, count, win) then Exit;
+  legal := 0;
+  for i := 0 to count - 1 do
+  begin
+    move := moves[i].move;
+    if (move and CapPromoFlag) <> 0 then
+    begin
+      if ((move and PromoteFlag) <> 0) or
+         (((move shr 6) and 63) = board.EnPassSq) then Exit;
+      Inc(legal);
+    end
+    else if legal < 2 then
+    begin
+      AtomicMakeMove(move, board, undo);
+      if not AtomicInCheck(undo.SideToMove, board) then Inc(legal);
+      AtomicUnmakeMove(board, undo);
+    end;
+  end;
+  Result := legal >= 2;
+end;
+
+// Only the fields consumed by Booot's UnMakeNullMove are needed here.
+// SetUndo also touches the orthodox network. The pass is not a real ply
+// for the 50-move rule, and both kings are out of check on entry.
+procedure AtomicMakeNull(var board: TBoard; out undo: TUndo);
+begin
+  undo.EnPassSq := board.EnPassSq;
+  undo.Key := board.Key;
+  undo.Rule50 := board.Rule50;
+  undo.nullcnt := board.nullcnt;
+  MakeNullMove(board);
+  board.Rule50 := undo.Rule50;
+end;
+
+function TryNullMove(var board: TBoard; const moves: TMoveList;
+  count, depth, ply, alpha, beta: integer; var state: TAdvancedState;
+  out score: integer): boolean;
+var eval, extra, reduced, checkScore: integer; undo: TUndo;
+    probe: PAdvancedState; stats: PAtomicNMP;
+begin
+  Result := false;
+  if (beta <> alpha + 1) or (alpha <= -AtomicMateScore + AtomicSearchMaxPly) or
+     (beta >= AtomicMateScore - AtomicSearchMaxPly) then Exit;
+  if state.UseBoootImproving or state.UseRFP or (state.RFPStats <> nil) then
+    eval := state.StaticEvaluations[ply]
+  else eval := StaticScore(board, ply, state);
+  if (eval < beta) or (eval < beta - 14 * depth + 90) then Exit;
+  if not NullMoveSafe(board, moves, count) then Exit;
+  // uSearch.pas, NullMove. A nonpositive depth enters quiescence.
+  extra := (eval - beta) div PawnValueEnd;
+  if extra > 4 then extra := 4;
+  reduced := depth - (4 + depth div 3 + extra);
+  if reduced < 0 then reduced := 0;
+
+  stats := state.NMP;
+  Inc(stats^.Attempts);
+  probe := state.Probe;
+  probe^.Nodes := state.Nodes;
+  probe^.NullPly := ply + 1;
+  probe^.NullTerminal := false;
+  probe^.HistoryLength := 0;
+  probe^.HistoryHash := EmptyHistoryHash;
+  probe^.Accumulators[ply + 1] := state.Accumulators[ply];
+  AtomicMakeNull(board, undo);
+  try
+    score := -Search(board, reduced, ply + 1, -beta, -alpha, probe^);
+  finally
+    UnMakeNullMove(board, undo);
+  end;
+  Inc(stats^.ProbeNodes, probe^.Nodes - state.Nodes);
+  state.Nodes := probe^.Nodes;
+  state.Aborted := probe^.Aborted;
+  if state.Aborted or probe^.NullTerminal or (score < beta) then Exit;
+  // A mate after a fictitious move cannot establish a mate distance.
+  if score >= AtomicMateScore - AtomicSearchMaxPly then score := beta;
+  if depth >= 12 then
+  begin
+    // Verify from the real position with its actual repetition history.
+    // The isolated search cannot pass again, even after a real move.
+    Inc(stats^.Rechecks);
+    probe^.NullPly := 0;
+    probe^.HistoryLength := state.HistoryLength;
+    probe^.HistoryHash := state.HistoryHash;
+    System.Move(state.History[0], probe^.History[0], state.HistoryLength * SizeOf(Int64));
+    probe^.Accumulators[ply] := state.Accumulators[ply];
+    if reduced < 1 then reduced := 1;
+    checkScore := Search(board, reduced, ply, alpha, beta, probe^);
+    Inc(stats^.ProbeNodes, probe^.Nodes - state.Nodes);
+    state.Nodes := probe^.Nodes;
+    state.Aborted := probe^.Aborted;
+    if state.Aborted or (checkScore < beta) then Exit;
+  end;
+  Inc(stats^.Cutoffs);
+  Result := true;
+end;
+
+procedure VerifyNullMove(var stats: TAtomicNMP; const state: TAdvancedState;
+  depth, ply, beta, nullScore, score, move: integer);
+begin
+  Inc(stats.Verified);
+  if score >= beta then Exit;
+  Inc(stats.Misses);
+  if score <= -AtomicMateScore + AtomicSearchMaxPly then Inc(stats.LostMates);
+  if (stats.Misses > 1) and (score >= stats.Sample.Score) then Exit;
+  stats.Sample.Depth := depth;
+  stats.Sample.Beta := beta;
+  stats.Sample.NullScore := nullScore;
+  stats.Sample.Score := score;
+  stats.Sample.Best := move;
+  stats.Sample.Path.Count := ply;
+  System.Move(state.Path.Moves[0], stats.Sample.Path.Moves[0], ply * SizeOf(integer));
+end;
+
+function Search(var board: TBoard; depth, ply, alpha, beta: integer;
   var state: TAdvancedState): integer;
 var outcome: TAtomicOutcome; moves, oldQuiet, oldCaptures: TMoveList;
     count, i, j, move, value, searched, bestMove, originalAlpha, bonus,
     alphaMove, quietCount, captureCount, counterMove, reduction: integer;
     inCheck, quiescence, reduceMove, improving: boolean; undo: TAtomicUndo; previousHistoryHash: QWord;
     repetitionKey: Int64; scope: TAtomicMoveScope;
-    defend, hasWin, measureLMR, checkWin, rfpCandidate: boolean; win, hashMove: integer;
+    defend, hasWin, measureLMR, checkWin, rfpCandidate, nullCut: boolean;
+    win, hashMove, nullScore: integer;
 begin
   if state.PV <> nil then state.PV^.Lines[ply].Count := 0;
   if ((state.NodeLimit > 0) and (state.Nodes >= state.NodeLimit)) or
@@ -693,7 +846,11 @@ begin
   end;
   outcome := AtomicSearchOutcome(board, true, Slice(state.History, state.HistoryLength),
     moves, count, repetitionKey, scope);
-  if outcome <> aoOngoing then Exit(ScoreOutcome(outcome, ply));
+  if outcome <> aoOngoing then
+  begin
+    if ply = state.NullPly then state.NullTerminal := true;
+    Exit(ScoreOutcome(outcome, ply));
+  end;
   if ply >= AtomicSearchMaxPly then
   begin
     // At the hard stack limit an unresolved check cannot use stand pat.
@@ -763,6 +920,13 @@ begin
       if state.UseRFP then Exit(state.StaticEvaluations[ply]);
     end;
   end;
+  nullCut := false;
+  if (state.Probe <> nil) and (depth >= 3) and not inCheck then
+  begin
+    nullCut := TryNullMove(board, moves, count, depth, ply, alpha, beta, state, nullScore);
+    if state.Aborted then Exit(0);
+    if nullCut and state.UseNMP then Exit(nullScore);
+  end;
   counterMove := 0;
   if (state.CounterMoves <> nil) and (ply > 0) and not inCheck and not quiescence then
     counterMove := AtomicCounterMove(state.CounterMoves^, state.Contexts[ply - 1]);
@@ -792,10 +956,15 @@ begin
   else
     OrderMoves(board, moves, count, hashMove, state.CaptureVictimWeight,
       ply, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts, inCheck, counterMove, state.CaptureHistory);
-  state.History[state.HistoryLength] := repetitionKey;
+  // A synthetic pass establishes a repetition barrier. Do not record
+  // its position even within the isolated subtree.
   previousHistoryHash := state.HistoryHash;
-  state.HistoryHash := NextHistoryHash(ScoreHistoryHash(state, board.Rule50), repetitionKey);
-  Inc(state.HistoryLength);
+  if ply <> state.NullPly then
+  begin
+    state.History[state.HistoryLength] := repetitionKey;
+    state.HistoryHash := NextHistoryHash(ScoreHistoryHash(state, board.Rule50), repetitionKey);
+    Inc(state.HistoryLength);
+  end;
   searched := 0;
   bestMove := 0;
   alphaMove := 0;
@@ -804,7 +973,7 @@ begin
   for i := 0 to count - 1 do
   begin
     move := moves[i].move;
-    if state.RFPStats <> nil then state.Path.Moves[ply] := move;
+    if state.TrackPath then state.Path.Moves[ply] := move;
     if (state.Continuation <> nil) or (state.CounterMoves <> nil) then
       AtomicRecordMoveContext(state.Contexts[ply], board, move, inCheck);
     AtomicMakeMove(move, board, undo);
@@ -945,11 +1114,13 @@ begin
       Inc(captureCount);
     end;
   end;
-  Dec(state.HistoryLength);
+  if ply <> state.NullPly then Dec(state.HistoryLength);
   if defend then state.DefenceUsed := false;
   state.HistoryHash := previousHistoryHash;
   if not state.Aborted then
   begin
+    if nullCut then
+      VerifyNullMove(state.NMP^, state, depth, ply, beta, nullScore, Result, bestMove);
     if rfpCandidate and (state.RFPStats <> nil) then
       VerifyReverseFutility(state.RFPStats^.ByDepth[depth], state, ply, beta, Result, bestMove);
     if (state.CaptureHistory <> nil) and not quiescence and (alphaMove <> 0) then
@@ -979,8 +1150,9 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   counterMoves: PAtomicCounterMoves; captureHistory: PAtomicCaptureHistory;
   useRootCaptureHistory: boolean; rootBeta: integer; useBoootLMR, useBoootImproving: boolean;
   pv: PAtomicPVTable; blast: PAtomicBlastConfig;
-  matePruning: PAtomicMatePruning; rfp: PAtomicRFP): TAtomicSearchResult;
-var state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
+  matePruning: PAtomicMatePruning; rfp: PAtomicRFP; nmp: PAtomicNMP): TAtomicSearchResult;
+var scratch: array of TAdvancedState;
+    state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
     repetitionKey: Int64;
     undo: TAtomicUndo; allowed: boolean;
@@ -1016,6 +1188,26 @@ begin
     state.UseRFP := rfp^.Enabled;
     if rfp^.Measure then state.RFPStats := rfp;
   end;
+  if (nmp <> nil) and (nmp^.Mode <> nmOff) and (net <> nil) then
+  begin
+    state.UseNMP := nmp^.Mode = nmOn;
+    state.NMP := nmp;
+    if depth >= 4 then
+    begin
+      // One zero-initialized scratch search per root call. No TT, PV,
+      // history updates, reductions or recursive passes in the probe.
+      SetLength(scratch, 1);
+      state.Probe := @scratch[0];
+      scratch[0].Net := net;
+      scratch[0].NodeLimit := nodeLimit;
+      scratch[0].Stop := stop;
+      scratch[0].StopContext := stopContext;
+      scratch[0].UseQuiescence := useQuiescence;
+      scratch[0].UseBoootOrdering := useBoootOrdering;
+      scratch[0].BlastOptions := state.BlastOptions;
+    end;
+  end;
+  state.TrackPath := (state.RFPStats <> nil) or ((state.NMP <> nil) and (state.NMP^.Mode = nmAudit));
   state.UseQuiescence := useQuiescence;
   state.UsePVS := usePVS;
   state.UseLMR := useLMR and usePVS;
@@ -1053,6 +1245,7 @@ begin
   if captureVictimWeight < AtomicCaptureVictimWeightMin then captureVictimWeight := AtomicCaptureVictimWeightMin;
   if captureVictimWeight > AtomicCaptureVictimWeightMax then captureVictimWeight := AtomicCaptureVictimWeightMax;
   state.CaptureVictimWeight := captureVictimWeight;
+  if state.Probe <> nil then state.Probe^.CaptureVictimWeight := captureVictimWeight;
   state.HistoryLength := Length(previousKeys);
   state.ReversibleTT := (moveTable <> nil) and moveTable^.Reversible;
   state.HistoryHash := EmptyHistoryHash;
@@ -1132,7 +1325,7 @@ begin
     if (state.Continuation <> nil) or (state.CounterMoves <> nil) then
       AtomicRecordMoveContext(state.Contexts[0], board, moves[i].move,
         AtomicInCheck(board.SideToMove, board));
-    if state.RFPStats <> nil then state.Path.Moves[0] := moves[i].move;
+    if state.TrackPath then state.Path.Moves[0] := moves[i].move;
     AtomicMakeMove(moves[i].move, board, undo);
     if state.CounterMoves <> nil then
       AtomicFinalizeCounterContext(state.Contexts[0], board);

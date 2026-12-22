@@ -49,6 +49,7 @@ type
     FBlast: TAtomicBlastConfig;
     FMatePruning: TAtomicMatePruning;
     FRFP: TAtomicRFP;
+    FNMP: TAtomicNMP;
     FMoveTable: PAtomicMoveTable;
     FSession: PSessionTables;
     FPreparedSlots: integer;
@@ -105,6 +106,7 @@ type
     FBlast: TAtomicBlastConfig;
     FMatePruning: TAtomicMatePruning;
     FRFP: TAtomicRFP;
+    FNMP: TAtomicNMP;
     FPV: TAtomicPVTable;
     FError: string;
   protected
@@ -305,6 +307,38 @@ begin
   SendLine(line);
 end;
 
+procedure MergeNMP(var dest: TAtomicNMP; const source: TAtomicNMP);
+begin
+  if (source.Misses > 0) and ((dest.Misses = 0) or (source.Sample.Score < dest.Sample.Score)) then
+    dest.Sample := source.Sample;
+  Inc(dest.Attempts, source.Attempts);
+  Inc(dest.ProbeNodes, source.ProbeNodes);
+  Inc(dest.Rechecks, source.Rechecks);
+  Inc(dest.Cutoffs, source.Cutoffs);
+  Inc(dest.Verified, source.Verified);
+  Inc(dest.Misses, source.Misses);
+  Inc(dest.LostMates, source.LostMates);
+end;
+
+procedure ReportNMP(const nmp: TAtomicNMP);
+var i: integer; line: string;
+begin
+  SendLine('info string nmp mode ' + IntToStr(Ord(nmp.Mode)) +
+    ' attempts ' + IntToStr(nmp.Attempts) + ' probe_nodes ' + IntToStr(nmp.ProbeNodes) +
+    ' rechecks ' + IntToStr(nmp.Rechecks) + ' cutoffs ' + IntToStr(nmp.Cutoffs) +
+    ' verified ' + IntToStr(nmp.Verified) + ' misses ' + IntToStr(nmp.Misses) +
+    ' lost_mates ' + IntToStr(nmp.LostMates));
+  if nmp.Misses = 0 then Exit;
+  with nmp.Sample do
+  begin
+    line := 'info string nmp_sample depth ' + IntToStr(Depth) +
+      ' beta ' + IntToStr(Beta) + ' null_score ' + IntToStr(NullScore) +
+      ' score ' + IntToStr(Score) + ' best ' + StringMove(Best) + ' path';
+    for i := 0 to Path.Count - 1 do line := line + ' ' + StringMove(Path.Moves[i]);
+    SendLine(line);
+  end;
+end;
+
 procedure MergeRFP(var dest: TAtomicRFP; const source: TAtomicRFP);
 var d: integer;
 begin
@@ -370,6 +404,7 @@ begin
       ' reused ' + IntToStr(hits) + ' cuts ' + IntToStr(cuts));
   end;
   if FRFP.Measure then ReportRFP(FRFP);
+  if FNMP.Mode <> nmOff then ReportNMP(FNMP);
   if FMatePruning.Measure then
     SendLine('info string mdp enabled ' + IntToStr(Ord(FMatePruning.Enabled)) +
       ' lower ' + IntToStr(FMatePruning.LowerCuts) +
@@ -420,6 +455,7 @@ begin
   FBlast.Measure := owner.FBlast.Measure;
   FMatePruning.Enabled := owner.FMatePruning.Enabled;
   FMatePruning.Measure := owner.FMatePruning.Measure;
+  FNMP.Mode := owner.FNMP.Mode;
   FRFP.Enabled := owner.FRFP.Enabled;
   FRFP.Measure := owner.FRFP.Measure;
   FBoard := owner.FBoard;
@@ -443,7 +479,7 @@ begin
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, true, true,
         FTable, FOwner.FCaptureVictimWeight, FRootAlpha, FOwner.FUseLMR, nil,
         FOwner.FUseQuietHistory, FQuietHistory, FOwner.FUseKillerMoves, FKillerMoves,
-        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP)
+        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP)
     else
       FResult := AtomicNNSearchRestricted(FBoard, FDepth, 0, FKeys,
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, @FPV);
@@ -572,7 +608,7 @@ begin
           FNet, ShouldStopParallelSearch, Self, true, [firstMove], true, true,
           FMoveTable, FCaptureVictimWeight, -AtomicMateScore - 1, FUseLMR, nil,
           FUseQuietHistory, @FQuietHistory, FUseKillerMoves, @FKillerMoves, FUseBoootOrdering,
-          rootContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, rootCounter, rootCapture, false, AtomicMateScore + 1, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP)
+          rootContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, rootCounter, rootCapture, false, AtomicMateScore + 1, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, 0, FKeys,
           FNet, ShouldStopParallelSearch, Self, true, [firstMove], @FPV);
@@ -627,6 +663,7 @@ begin
         for i := 0 to workerCount - 1 do
         begin
           Inc(totalNodes, tasks[i].FResult.Nodes);
+          if FNMP.Mode <> nmOff then MergeNMP(FNMP, tasks[i].FNMP);
           if FRFP.Measure then MergeRFP(FRFP, tasks[i].FRFP);
           if FMatePruning.Measure then
           begin
@@ -781,7 +818,7 @@ begin
         resultAtDepth := AtomicAdvancedSearch(FBoard, attemptDepth, remaining, FKeys, nil, nil,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
           FCaptureVictimWeight, rootAlpha, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
-          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP)
+          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, remaining, FKeys,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, @FPV);
@@ -1047,6 +1084,7 @@ procedure AtomicUciMain;
 var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearchWorker;
     depth: integer; nodes, remaining, incTime, moveTime, timeBudget, depthValue: Int64; startTicks: QWord;
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
+    nullMode: TAtomicNMPMode;
     useCounterMoves, diagnostics, persistentTT, matePruning, reverseFutility: boolean;
     session: TSessionTables;
     blastOptions: TAtomicBlastOptions; blastOption: TAtomicBlastOption;
@@ -1067,6 +1105,7 @@ begin
   persistentTT := false;
   matePruning := false;
   reverseFutility := false;
+  nullMode := nmOff;
   words := TStringList.Create;
   worker := nil;
   advanced := true;
@@ -1120,6 +1159,7 @@ begin
         SendLine('option name LMR type check default true');
         SendLine('option name BoootLMR type check default true');
         SendLine('option name BoootImproving type check default false');
+        SendLine('option name NullMovePruning type combo default off var off var audit var on');
         SendLine('option name ReverseFutility type check default false');
         SendLine('option name MateDistancePruning type check default false');
         SendLine('option name BlastWin type check default false');
@@ -1164,6 +1204,17 @@ begin
         if LowerCase(words[2]) = 'persistenttt' then persistentTT := LowerCase(words[4]) = 'true'
         else if LowerCase(words[2]) = 'matedistancepruning' then matePruning := LowerCase(words[4]) = 'true'
         else reverseFutility := LowerCase(words[4]) = 'true';
+      end
+      else if (words[0] = 'setoption') and (words.Count = 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'nullmovepruning') and
+              (LowerCase(words[3]) = 'value') and
+              ((LowerCase(words[4]) = 'off') or (LowerCase(words[4]) = 'audit') or
+               (LowerCase(words[4]) = 'on')) then
+      begin
+        InvalidateTables;
+        if LowerCase(words[4]) = 'on' then nullMode := nmOn
+        else if LowerCase(words[4]) = 'audit' then nullMode := nmAudit
+        else nullMode := nmOff;
       end
       else if (words[0] = 'setoption') and (words.Count = 5) and
               (words[1] = 'name') and (LowerCase(words[2]) = 'searchdiagnostics') and
@@ -1506,6 +1557,7 @@ begin
         worker.FBlast.Measure := diagnostics and advanced;
         worker.FMatePruning.Enabled := matePruning and advanced;
         worker.FMatePruning.Measure := diagnostics and advanced;
+        if advanced then worker.FNMP.Mode := nullMode;
         worker.FRFP.Enabled := reverseFutility and advanced;
         worker.FRFP.Measure := diagnostics and advanced;
         worker.Start;

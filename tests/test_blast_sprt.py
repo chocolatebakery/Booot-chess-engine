@@ -3,7 +3,7 @@ import unittest
 
 import chess.variant
 
-from blast_sprt import FAIRY, audit_forced_losses, check_results, validate_log
+from blast_sprt import FAIRY, audit_forced_losses, check_results, common, validate_log
 
 
 class ReversibleTTMatch(unittest.TestCase):
@@ -37,6 +37,21 @@ class ReversibleTTMatch(unittest.TestCase):
         pairs[1][1]['result'] = '1/2-1/2'
         with self.assertRaises(ValueError):
             check_results(self.log, pairs)
+
+    def test_null_move_excludes_audit_and_other_pruning(self):
+        fixed = dict(common('NullMovePruning'), EvalFile='v17.nnue', UCI_Variant='atomic')
+        lines = []
+        for name, mode in [('NmpOn(0)', 'on'), ('NmpOff(1)', 'off')]:
+            for key, setting in dict(fixed, NullMovePruning=mode).items():
+                lines.append(f'>{name}: setoption name {key} value {setting}')
+            lines.extend([f'<{name}: info string NNUE loaded v17.nnue', f'>{name}: go wtime 5000'])
+        log = '\n'.join(lines + ['Finished game 1 ', 'Finished game 2 ', 'Finished match'])
+        validate_log(log, 'v17.nnue', 1, 'NullMovePruning')
+        for bad, value in [('NullMovePruning value off', 'audit'), ('NullMovePruning value on', 'off'),
+                           ('ReverseFutility value false', 'true'), ('SearchDiagnostics value false', 'true')]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_log(log.replace(bad, bad.rsplit(' ', 1)[0] + ' ' + value),
+                             'v17.nnue', 1, 'NullMovePruning')
 
 
 @unittest.skipUnless(FAIRY.is_file(), 'Requires the local Fairy executable')

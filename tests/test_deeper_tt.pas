@@ -337,6 +337,136 @@ begin
   Writeln('Reverse futility pruning OK');
 end;
 
+var nmp: TAtomicNMP; passed: TBoard; stopCalls: integer;
+
+function StopDuringPass(context: Pointer): boolean;
+begin
+  Inc(stopCalls);
+  Result := stopCalls = 2;
+  if not Result then Exit;
+  Require((board.SideToMove = passed.SideToMove) and (board.EnPassSq = NonSq)
+    and (board.Key = passed.Key) and (board.Rule50 = passed.Rule50)
+    and (board.nullcnt = 0) and (board.CheckersBB = 0), 'wrong state inside null search');
+end;
+
+function SolveNull(depth, alpha, beta: integer; mode: TAtomicNMPMode;
+  limit: Int64 = 0; stop: TAtomicSearchStop = nil): TAtomicSearchResult;
+var saved: TBoard;
+begin
+  saved := board;
+  FillChar(nmp, SizeOf(nmp), 0);
+  nmp.Mode := mode;
+  // A synthetic pass may lead to a position that appeared twice before.
+  // Importing the real game history into the probe would yield a false draw.
+  Result := AtomicAdvancedSearch(board, depth, limit, [passed.Key, passed.Key],
+    nil, nil, net, stop, nil, true, [rootMove], false, true, table, 0, alpha,
+    false, nil, false, nil, false, nil, false, nil, false, false, false, nil,
+    nil, false, beta, false, false, @pv, nil, nil, nil, @nmp);
+  Require(CompareMem(@saved, @board, SizeOf(board)), 'NMP undo');
+end;
+
+procedure CheckNullMove;
+var r, baseline: TAtomicSearchResult; undo: TAtomicUndo; i: SizeInt;
+    acc: TAtomicAccumulator; expected: integer;
+
+  procedure ProtectedNode(const name: string; alpha: integer = 4000);
+  begin
+    r := SolveNull(4, alpha, alpha + 1, nmOn);
+    Require(r.Complete and (nmp.Attempts = 0), name);
+  end;
+
+begin
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  ForceMove('e2e4');
+  passed := board;
+  AtomicMakeMove(rootMove, passed, undo);
+  Require(passed.EnPassSq <> NonSq, 'missing EP target');
+  passed.SideToMove := White;
+  passed.EnPassSq := NonSq;
+  AtomicRefresh(passed);
+  AtomicNNRefresh(net^, passed, acc);
+  expected := AtomicNNEvaluate(net^, passed, acc);
+  Require(expected <> 0, 'use a non-draw fixture');
+  table := AtomicTTCreateBytes(1024 * 1024);
+  r := SolveNull(4, 4000, 4001, nmOn);
+  Require(r.Complete and (r.Nodes = 2) and (r.Score = expected) and
+    (nmp.Attempts = 1) and (nmp.Cutoffs = 1) and (nmp.ProbeNodes = 1)
+    and (r.PV.Count = 0), 'NMP score, accumulator or repetition barrier');
+  Require((AtomicTTFindIndex(table, childKey) < 0) and
+    (AtomicTTFindIndex(table, passed.Key) < 0), 'null search polluted TT');
+  r := SolveNull(13, 4000, 4001, nmOn, 1000);
+  Require(r.Complete and (nmp.Attempts = 1) and (nmp.Rechecks = 1) and
+    (nmp.Cutoffs = 1) and (nmp.ProbeNodes > 1), 'NMP deep verification');
+  r := SolveNull(16, 4000, 4001, nmOn, 5000);
+  Require(r.Complete and (nmp.Attempts = 1) and (nmp.Rechecks = 1) and
+    (nmp.Cutoffs = 1) and (nmp.ProbeNodes > 4), 'NMP positive reduced depth');
+  r := SolveNull(13, 4000, 4001, nmOn, 2);
+  Require(not r.Complete and (r.Nodes = 2) and (nmp.Rechecks = 1)
+    and (nmp.Cutoffs = 0), 'NMP aborted verification');
+  r := SolveNull(4, 4000, 4001, nmOn, 1);
+  Require(not r.Complete and (r.Nodes = 1) and (nmp.Attempts = 1)
+    and (nmp.Cutoffs = 0), 'NMP aborted probe');
+  stopCalls := 0;
+  r := SolveNull(4, 4000, 4001, nmOn, 0, StopDuringPass);
+  Require(not r.Complete and (stopCalls = 2) and (nmp.Attempts = 1), 'NMP stop');
+  r := SolveNull(4, -Infinity, Infinity, nmOn);
+  i := AtomicTTFindIndex(table, childKey);
+  Require(r.Complete and (nmp.Attempts = 0) and (i >= 0)
+    and table^.Entries[i].NullMove, 'NMP PV window');
+  table^.Entries[i].Score := 12345;
+  r := SolveNull(4, 0, 1, nmOff);
+  Require((r.Nodes > 1) and (r.Score <> -12345), 'NMP TT mode mismatch');
+  AtomicTTFree(table);
+  baseline := SolveNull(4, 4000, 4001, nmOff);
+  r := SolveNull(4, 4000, 4001, nmAudit);
+  Require(r.Complete and (r.Score = baseline.Score) and
+    (r.Nodes = baseline.Nodes + nmp.ProbeNodes) and (nmp.Verified = 1)
+    and (nmp.Misses = 0), 'NMP audit changes search');
+  ProtectedNode('NMP near mate', AtomicMateScore - 2);
+  ForceMove('g1f3');
+  board.Rule50 := 89;
+  ProtectedNode('NMP near fifty-move draw');
+  board.Rule50 := 0;
+  Require(AtomicTryUciMove('g1f3', board, undo) and AtomicTryUciMove('a7a6', board, undo), 'NMP setup');
+  ForceMove('f3g5');
+  ProtectedNode('NMP under blast threat');
+  Require(AtomicTryUciMove('f3g5', board, undo), 'NMP threat');
+  ForceMove('a6a5');
+  ProtectedNode('NMP immediate explosion');
+  SetBoard('r3k2r/8/8/8/3p4/8/4P3/R3K2R w - - 0 1', board);
+  AtomicRefresh(board);
+  ForceMove('e2e4');
+  ProtectedNode('NMP legal EP');
+  SetBoard('r3k2r/8/8/8/8/8/2p5/R3K2R w - - 0 1', board);
+  AtomicRefresh(board);
+  ForceMove('e1f1');
+  ProtectedNode('NMP promotion');
+  SetBoard('r3k2r/8/8/8/8/8/3K4/1R4R1 w - - 0 1', board);
+  AtomicRefresh(board);
+  ForceMove('b1e1');
+  ProtectedNode('NMP in check');
+  SetBoard('r6r/8/8/4k3/8/4K3/8/R6R w - - 0 1', board);
+  AtomicRefresh(board);
+  ForceMove('e3e4');
+  ProtectedNode('NMP adjacent kings');
+  SetBoard('2b3k1/3p4/8/8/8/8/5P2/K3B3 w - - 4 3', board);
+  AtomicRefresh(board);
+  ForceMove('a1a2');
+  ProtectedNode('NMP sparse ending');
+  SetBoard('krb5/1p1p4/1B6/3P4/8/8/8/4K2R w - - 0 1', board);
+  AtomicRefresh(board);
+  ForceMove('e1f1');
+  ProtectedNode('NMP single legal reply d7d6');
+  SetBoard('krb5/1p1p4/1B1P3p/8/7P/8/8/4K2R b - - 0 1', board);
+  AtomicRefresh(board);
+  ForceMove('h6h5');
+  r := SolveNull(4, 4000, 4001, nmOn);
+  Require(r.Complete and (nmp.Attempts = 1) and (nmp.Cutoffs = 0),
+    'NMP synthetic stalemate must not cut');
+  Writeln('Null move pruning OK');
+end;
+
 var mode: TAtomicDeeperTT;
 begin
   New(net);
@@ -354,6 +484,7 @@ begin
   CheckNetworkSwitch(false);
   CheckNetworkSwitch(true);
   CheckReverseFutility;
+  CheckNullMove;
   Dispose(net);
   Writeln('Deeper TT policies, windows, mate distances and draws OK');
 end.
