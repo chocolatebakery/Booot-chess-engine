@@ -8,7 +8,7 @@ const Initial = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
       Infinity = AtomicMateScore + 1;
 var board: TBoard; net: PAtomicNetwork; table: PAtomicMoveTable;
     rootMove: integer; childKey: Int64; error: string;
-    pv: TAtomicPVTable; mdp: TAtomicMatePruning;
+    pv: TAtomicPVTable; mdp: TAtomicMatePruning; rfp: TAtomicRFP;
 
 procedure Require(ok: boolean; const reason: string);
 begin
@@ -37,7 +37,7 @@ begin
   saved := board;
   Result := AtomicAdvancedSearch(board, depth, 0, [], nil, nil, net, nil, nil,
     true, [rootMove], false, true, table, 0, alpha, false, nil, false, nil,
-    false, nil, false, nil, false, false, false, nil, nil, false, beta, false, false, @pv, nil, @mdp);
+    false, nil, false, nil, false, false, false, nil, nil, false, beta, false, false, @pv, nil, @mdp, @rfp);
   Require(Result.Complete and (Result.Move = rootMove), 'root restriction');
   Require(CompareMem(@saved, @board, SizeOf(board)), 'undo');
 end;
@@ -256,6 +256,87 @@ begin
   AtomicTTFree(table);
 end;
 
+procedure CheckReverseFutility;
+var r: TAtomicSearchResult; i: SizeInt; child: TBoard; undo: TAtomicUndo;
+    acc: TAtomicAccumulator; expected: integer;
+
+  procedure ProtectedNode(const name: string; alpha: integer = 4000);
+  begin
+    FillChar(rfp.ByDepth, SizeOf(rfp.ByDepth), 0);
+    r := Solve(2, alpha, alpha + 1);
+    Require((r.Nodes > 1) and (rfp.ByDepth[1].Candidates = 0), name);
+  end;
+
+begin
+  table := nil;
+  mdp.Enabled := false;
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  ForceMove('g1f3');
+  child := board;
+  AtomicMakeMove(rootMove, child, undo);
+  AtomicNNRefresh(net^, child, acc);
+  expected := -AtomicNNEvaluate(net^, child, acc);
+  // A deliberately low beta in the child isolates the eligibility checks.
+  rfp.Measure := true;
+  r := Solve(2, 4000, 4001);
+  Require((r.Nodes > 1) and (rfp.ByDepth[1].Candidates = 1) and
+    (rfp.ByDepth[1].Verified = 1) and (rfp.ByDepth[1].Misses = 0), 'RFP shadow');
+  rfp.Enabled := true;
+  table := AtomicTTCreateBytes(1024 * 1024);
+  r := Solve(2, 4000, 4001);
+  Require((r.Nodes = 1) and (r.Score = expected) and (rfp.ByDepth[1].Candidates = 2)
+    and (rfp.ByDepth[1].Verified = 1), 'RFP static return');
+  Require(AtomicTTFindIndex(table, childKey) < 0, 'RFP stored an unsearched child');
+  r := Solve(2, -Infinity, Infinity);
+  i := AtomicTTFindIndex(table, childKey);
+  Require((r.Nodes > 1) and (i >= 0) and table^.Entries[i].ReverseFutility and
+    (table^.Entries[i].Move <> 0), 'RFP full window');
+  table^.Entries[i].Bound := 0;
+  ProtectedNode('RFP quiet hash move');
+  table^.Entries[i].Bound := 1;
+  table^.Entries[i].Score := 12345;
+  table^.Entries[i].Move := 0;
+  rfp.Enabled := false;
+  r := Solve(2, 0, 1);
+  Require(r.Nodes > 1, 'RFP score reused in another mode');
+  AtomicTTFree(table);
+  table := nil;
+  rfp.Enabled := true;
+  ProtectedNode('RFP below margin', expected + 79);
+  r := Solve(2, expected + 80, expected + 81);
+  Require((r.Nodes = 1) and (r.Score = expected), 'RFP at margin');
+  ProtectedNode('RFP mate window', AtomicMateScore - 2);
+  board.Rule50 := 89;
+  ProtectedNode('RFP fifty move guard');
+  board.Rule50 := 0;
+  Require(AtomicTryUciMove('g1f3', board, undo) and AtomicTryUciMove('a7a6', board, undo), 'RFP setup');
+  ForceMove('f3g5');
+  ProtectedNode('RFP enemy explosion');
+  Require(AtomicTryUciMove('f3g5', board, undo), 'RFP setup threat');
+  ForceMove('a6a5');
+  ProtectedNode('RFP winning capture');
+  SetBoard('r3k2r/8/8/8/3p4/8/4P3/R3K2R w - - 0 1', board);
+  AtomicRefresh(board);
+  ForceMove('e2e4');
+  ProtectedNode('RFP en passant');
+  ForceMove('e2e3');
+  ProtectedNode('RFP ordinary capture');
+  SetBoard('r3k2r/8/8/8/8/8/2p5/R3K2R w - - 0 1', board);
+  AtomicRefresh(board);
+  ForceMove('e1f1');
+  ProtectedNode('RFP promotion');
+  SetBoard('r3k2r/8/8/8/8/8/3K4/1R4R1 w - - 0 1', board);
+  AtomicRefresh(board);
+  ForceMove('b1e1');
+  ProtectedNode('RFP check');
+  SetBoard('2b3k1/3p4/8/8/8/8/5P2/K3B3 w - - 4 3', board);
+  AtomicRefresh(board);
+  ForceMove('a1a2');
+  ProtectedNode('RFP sparse ending');
+  Writeln('Reverse futility pruning OK');
+end;
+
 var mode: TAtomicDeeperTT;
 begin
   New(net);
@@ -272,6 +353,7 @@ begin
   CheckPersistence;
   CheckNetworkSwitch(false);
   CheckNetworkSwitch(true);
+  CheckReverseFutility;
   Dispose(net);
   Writeln('Deeper TT policies, windows, mate distances and draws OK');
 end.
