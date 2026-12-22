@@ -47,6 +47,7 @@ type
     FUseBoootLMR, FUseBoootImproving, FUseGroupedTT, FUseReversibleTT: boolean;
     FDeeperTT: TAtomicDeeperTT;
     FBlast: TAtomicBlastConfig;
+    FMatePruning: TAtomicMatePruning;
     FMoveTable: PAtomicMoveTable;
     FSession: PSessionTables;
     FPreparedSlots: integer;
@@ -101,6 +102,7 @@ type
     FContinuation: PAtomicContinuationHistory;
     FResult: TAtomicSearchResult;
     FBlast: TAtomicBlastConfig;
+    FMatePruning: TAtomicMatePruning;
     FPV: TAtomicPVTable;
     FError: string;
   protected
@@ -324,6 +326,10 @@ begin
       ' tables ' + IntToStr(allocated) + ' bytes ' + IntToStr(bytes) +
       ' reused ' + IntToStr(hits) + ' cuts ' + IntToStr(cuts));
   end;
+  if FMatePruning.Measure then
+    SendLine('info string mdp enabled ' + IntToStr(Ord(FMatePruning.Enabled)) +
+      ' lower ' + IntToStr(FMatePruning.LowerCuts) +
+      ' upper ' + IntToStr(FMatePruning.UpperCuts));
   if FBlast.Measure then
     SendLine('info string blast wins ' + IntToStr(FBlast.Wins) +
       ' lmr_candidates ' + IntToStr(FBlast.LMRCandidates) +
@@ -368,6 +374,8 @@ begin
   FOwner := owner;
   FBlast.Options := owner.FBlast.Options;
   FBlast.Measure := owner.FBlast.Measure;
+  FMatePruning.Enabled := owner.FMatePruning.Enabled;
+  FMatePruning.Measure := owner.FMatePruning.Measure;
   FBoard := owner.FBoard;
   FKeys := Copy(owner.FKeys, 0, Length(owner.FKeys));
   FMoves := Copy(moves, 0, Length(moves));
@@ -389,7 +397,7 @@ begin
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, true, true,
         FTable, FOwner.FCaptureVictimWeight, FRootAlpha, FOwner.FUseLMR, nil,
         FOwner.FUseQuietHistory, FQuietHistory, FOwner.FUseKillerMoves, FKillerMoves,
-        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast)
+        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast, @FMatePruning)
     else
       FResult := AtomicNNSearchRestricted(FBoard, FDepth, 0, FKeys,
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, @FPV);
@@ -518,7 +526,7 @@ begin
           FNet, ShouldStopParallelSearch, Self, true, [firstMove], true, true,
           FMoveTable, FCaptureVictimWeight, -AtomicMateScore - 1, FUseLMR, nil,
           FUseQuietHistory, @FQuietHistory, FUseKillerMoves, @FKillerMoves, FUseBoootOrdering,
-          rootContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, rootCounter, rootCapture, false, AtomicMateScore + 1, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast)
+          rootContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, rootCounter, rootCapture, false, AtomicMateScore + 1, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, 0, FKeys,
           FNet, ShouldStopParallelSearch, Self, true, [firstMove], @FPV);
@@ -573,6 +581,11 @@ begin
         for i := 0 to workerCount - 1 do
         begin
           Inc(totalNodes, tasks[i].FResult.Nodes);
+          if FMatePruning.Measure then
+          begin
+            Inc(FMatePruning.LowerCuts, tasks[i].FMatePruning.LowerCuts);
+            Inc(FMatePruning.UpperCuts, tasks[i].FMatePruning.UpperCuts);
+          end;
           if FBlast.Measure then
           begin
             Inc(FBlast.Wins, tasks[i].FBlast.Wins);
@@ -721,7 +734,7 @@ begin
         resultAtDepth := AtomicAdvancedSearch(FBoard, attemptDepth, remaining, FKeys, nil, nil,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
           FCaptureVictimWeight, rootAlpha, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
-          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast)
+          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, remaining, FKeys,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, @FPV);
@@ -987,7 +1000,7 @@ procedure AtomicUciMain;
 var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearchWorker;
     depth: integer; nodes, remaining, incTime, moveTime, timeBudget, depthValue: Int64; startTicks: QWord;
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
-    useCounterMoves, diagnostics, persistentTT: boolean;
+    useCounterMoves, diagnostics, persistentTT, matePruning: boolean;
     session: TSessionTables;
     blastOptions: TAtomicBlastOptions; blastOption: TAtomicBlastOption;
     useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT: boolean;
@@ -1005,6 +1018,7 @@ begin
   InitCriticalSection(OutputLock);
   FillChar(session, SizeOf(session), 0);
   persistentTT := false;
+  matePruning := false;
   words := TStringList.Create;
   worker := nil;
   advanced := true;
@@ -1058,6 +1072,7 @@ begin
         SendLine('option name LMR type check default true');
         SendLine('option name BoootLMR type check default true');
         SendLine('option name BoootImproving type check default false');
+        SendLine('option name MateDistancePruning type check default false');
         SendLine('option name BlastWin type check default false');
         SendLine('option name BlastLMR type check default false');
         SendLine('option name BlastQ type check default false');
@@ -1090,12 +1105,14 @@ begin
               (words[1] = 'name') and (LowerCase(words[2]) = 'clear') and
               (LowerCase(words[3]) = 'hash') then InvalidateTables
       else if (words[0] = 'setoption') and (words.Count = 5) and
-              (words[1] = 'name') and (LowerCase(words[2]) = 'persistenttt') and
+              (words[1] = 'name') and ((LowerCase(words[2]) = 'persistenttt') or
+              (LowerCase(words[2]) = 'matedistancepruning')) and
               (LowerCase(words[3]) = 'value') and
               ((LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false')) then
       begin
         InvalidateTables;
-        persistentTT := LowerCase(words[4]) = 'true';
+        if LowerCase(words[2]) = 'persistenttt' then persistentTT := LowerCase(words[4]) = 'true'
+        else matePruning := LowerCase(words[4]) = 'true';
       end
       else if (words[0] = 'setoption') and (words.Count = 5) and
               (words[1] = 'name') and (LowerCase(words[2]) = 'searchdiagnostics') and
@@ -1436,6 +1453,8 @@ begin
         worker.FDiagnostics := diagnostics;
         if advanced then worker.FBlast.Options := blastOptions;
         worker.FBlast.Measure := diagnostics and advanced;
+        worker.FMatePruning.Enabled := matePruning and advanced;
+        worker.FMatePruning.Measure := diagnostics and advanced;
         worker.Start;
         // FPC may skip Execute when a suspended thread is terminated before
         // it starts, which would otherwise lose the required bestmove reply.

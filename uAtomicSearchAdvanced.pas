@@ -24,6 +24,11 @@ type
     Wins, LMRCandidates, LMRThreats, QNodes, QDefences: Int64;
   end;
   PAtomicBlastConfig = ^TAtomicBlastConfig;
+  TAtomicMatePruning = record
+    Enabled, Measure: boolean;
+    LowerCuts, UpperCuts: Int64; // prospective when disabled
+  end;
+  PAtomicMatePruning = ^TAtomicMatePruning;
   // Keep the 64-bit keys and 32-bit values naturally aligned. Only the
   // option booleans need individual bits. FPC uses 32 bytes per entry.
   TAtomicMoveEntry = {$IFDEF FPC}bitpacked{$ENDIF} record
@@ -35,7 +40,7 @@ type
     // Search depth is at most 64. Rule50 >= 100 is terminal before probing.
     Depth, Rule50: byte;
     Bound: byte; // 0 empty, 1 exact, 2 lower, 3 upper
-    Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty, BoootContinuationUpdates, CounterMoves, CaptureHistory, RootCaptureHistory, BoootLMR, BoootImproving: boolean;
+    Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty, BoootContinuationUpdates, CounterMoves, CaptureHistory, RootCaptureHistory, BoootLMR, BoootImproving, MatePruning: boolean;
     BlastOptions: TAtomicBlastOptions;
   end;
   TAtomicDeeperTT = (dtOff, dtExact, dtBounds, dtAll);
@@ -100,7 +105,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   useRootCaptureHistory: boolean = false;
   rootBeta: integer = AtomicMateScore + 1;
   useBoootLMR: boolean = false; useBoootImproving: boolean = false;
-  pv: PAtomicPVTable = nil; blast: PAtomicBlastConfig = nil): TAtomicSearchResult;
+  pv: PAtomicPVTable = nil; blast: PAtomicBlastConfig = nil;
+  matePruning: PAtomicMatePruning = nil): TAtomicSearchResult;
 
 implementation
 
@@ -253,6 +259,8 @@ type
     PV: PAtomicPVTable;
     BlastOptions: TAtomicBlastOptions;
     Stats: PAtomicBlastConfig;
+    UseMatePruning: boolean;
+    MateStats: PAtomicMatePruning;
     DefenceUsed: boolean;
     Nodes, NodeLimit: Int64;
     Aborted: boolean;
@@ -360,6 +368,7 @@ begin
      (entry^.LMR <> state.UseLMR) or
      (entry^.BoootLMR <> state.UseBoootLMR) or
      (entry^.BoootImproving <> state.UseBoootImproving) or
+     (entry^.MatePruning <> state.UseMatePruning) or
      (entry^.BlastOptions <> state.BlastOptions) or
      (entry^.QuietHistory <> state.UseQuietHistory) or
      (entry^.KillerMoves <> state.UseKillerMoves) or
@@ -411,6 +420,7 @@ begin
   entry^.LMR := state.UseLMR;
   entry^.BoootLMR := state.UseBoootLMR;
   entry^.BoootImproving := state.UseBoootImproving;
+  entry^.MatePruning := state.UseMatePruning;
   entry^.BlastOptions := state.BlastOptions;
   entry^.QuietHistory := state.UseQuietHistory;
   entry^.KillerMoves := state.UseKillerMoves;
@@ -625,6 +635,23 @@ begin
     // At the hard stack limit an unresolved check cannot use stand pat.
     if state.UseQuiescence and inCheck then Exit(0);
     Exit(StaticScore(board, ply, state));
+  end;
+  // Booot uSearch: bound the main search by the distance from the root.
+  // Terminal outcomes (including draws) take priority. Never cache a
+  // window closed here as an exact score, or invent a continuation.
+  if not quiescence and (state.UseMatePruning or (state.MateStats <> nil)) then
+  begin
+    if state.MateStats <> nil then
+    begin
+      if beta <= -AtomicMateScore + ply then Inc(state.MateStats^.LowerCuts)
+      else if alpha >= AtomicMateScore - ply then Inc(state.MateStats^.UpperCuts);
+    end;
+    if state.UseMatePruning then
+    begin
+      if alpha < -AtomicMateScore + ply then alpha := -AtomicMateScore + ply;
+      if beta > AtomicMateScore - ply then beta := AtomicMateScore - ply;
+      if alpha >= beta then Exit(alpha);
+    end;
   end;
   // All scopes validate every capture, including EP. A capture of the
   // enemy king's neighbour wins in one ply, even while in direct check.
@@ -875,7 +902,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   useContinuationCapturePenalty, useBoootContinuationUpdates: boolean;
   counterMoves: PAtomicCounterMoves; captureHistory: PAtomicCaptureHistory;
   useRootCaptureHistory: boolean; rootBeta: integer; useBoootLMR, useBoootImproving: boolean;
-  pv: PAtomicPVTable; blast: PAtomicBlastConfig): TAtomicSearchResult;
+  pv: PAtomicPVTable; blast: PAtomicBlastConfig;
+  matePruning: PAtomicMatePruning): TAtomicSearchResult;
 var state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
     repetitionKey: Int64;
@@ -900,6 +928,11 @@ begin
   state.Net := net;
   state.Stop := stop;
   state.StopContext := stopContext;
+  if matePruning <> nil then
+  begin
+    state.UseMatePruning := matePruning^.Enabled;
+    if matePruning^.Measure then state.MateStats := matePruning;
+  end;
   state.UseQuiescence := useQuiescence;
   state.UsePVS := usePVS;
   state.UseLMR := useLMR and usePVS;

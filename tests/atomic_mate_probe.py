@@ -1,0 +1,96 @@
+"""Paired Booot mate-distance trials on general and tactical positions."""
+import argparse
+import json
+import statistics
+from pathlib import Path
+
+from atomic_search_cost import NET, positions, sha
+from test_persistent_tt import Session
+
+
+FIXTURES = Path(__file__).with_name('atomic_mate.fen')
+
+
+def mates():
+    # Distinct positions from the last five plies after book in TT-4's
+    # four reserved pairs. The suffix is the distance to the recorded end.
+    for line in FIXTURES.read_text().splitlines():
+        name, fen = line.split(' ', 1)
+        yield name, 'position fen ' + fen
+
+
+def counters(row):
+    line, = [x for x in row['log'] if x.startswith('info string mdp ')]
+    parts = line.split()[3:]
+    return dict(zip(parts[::2], map(int, parts[1::2]), strict=True))
+
+
+def sample(session, cases, go, enabled, diagnostics):
+    session.send(f'setoption name MateDistancePruning value {str(enabled).lower()}')
+    session.send(f'setoption name SearchDiagnostics value {str(diagnostics).lower()}')
+    rows = {}
+    for name, pos in cases:
+        row = session.search(pos, go)
+        if not row['trace'] or (go.startswith('go depth ') and
+                                row['trace'][-1][0] != int(go.split()[2])):
+            raise RuntimeError((name, row))
+        if diagnostics:
+            row['mdp'] = counters(row)
+            if row['mdp']['enabled'] != int(enabled):
+                raise RuntimeError('wrong pruning mode')
+        else:
+            del row['log']
+        rows[name] = row
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('engine', type=Path)
+    parser.add_argument('out', type=Path)
+    args = parser.parse_args()
+    args.out.mkdir(parents=True)
+    session = Session(args.engine)
+    try:
+        session.setup()
+        session.send('setoption name Hash value 16')
+        session.send('setoption name Threads value 1')
+        session.send('setoption name PersistentTT value false')
+        manifest = dict(engine=sha(args.engine), network=sha(NET), mates=sha(FIXTURES),
+                        general=dict(positions()), pairs=6)
+        (args.out/'manifest.json').write_text(json.dumps(manifest, indent=2))
+        for label, cases, go in [('general', list(positions()), 'go depth 6'),
+                                 ('mates', list(mates()), 'go depth 5'),
+                                 ('nodes', list(positions()), 'go nodes 30000'),
+                                 ('time', list(positions()), 'go movetime 50')]:
+            pairs = []
+            for i in range(-1, manifest['pairs']):
+                order = ('off', 'on') if i < 0 or i % 2 == 0 else ('on', 'off')
+                pair = {k: sample(session, cases, go, k == 'on', i < 0) for k in order}
+                (args.out/f'{label}-{i}.json').write_text(json.dumps(pair))
+                if go.startswith('go depth'):
+                    for name, _ in cases:
+                        off, on = (pair[k][name] for k in ('off', 'on'))
+                        if off['trace'][-1][1:3] != on['trace'][-1][1:3]:
+                            raise AssertionError((name, off['trace'], on['trace']))
+                if i < 0:
+                    for k, rows in pair.items():
+                        print(label, k, 'lower/upper', *(sum(r['mdp'][f] for r in rows.values())
+                                                        for f in ('lower', 'upper')), flush=True)
+                    continue
+                totals = {}
+                for k, rows in pair.items():
+                    totals[k] = dict(ms=sum(r['elapsed_ms'] for r in rows.values()),
+                                     depth=statistics.mean(r['trace'][-1][0] for r in rows.values()),
+                                     completed_nodes=sum(r['trace'][-1][3] for r in rows.values()))
+                pairs.append(totals)
+            for field in ('ms', 'depth', 'completed_nodes'):
+                values = [statistics.median(p[k][field] for p in pairs) for k in ('off', 'on')]
+                delta = statistics.median(100 * (p['on'][field] / p['off'][field] - 1) for p in pairs)
+                print(label, field, *values, 'paired %', round(delta, 2), flush=True)
+    finally:
+        session.close()
+
+
+if __name__ == '__main__':
+    main()

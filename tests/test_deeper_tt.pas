@@ -8,7 +8,7 @@ const Initial = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
       Infinity = AtomicMateScore + 1;
 var board: TBoard; net: PAtomicNetwork; table: PAtomicMoveTable;
     rootMove: integer; childKey: Int64; error: string;
-    pv: TAtomicPVTable;
+    pv: TAtomicPVTable; mdp: TAtomicMatePruning;
 
 procedure Require(ok: boolean; const reason: string);
 begin
@@ -37,7 +37,7 @@ begin
   saved := board;
   Result := AtomicAdvancedSearch(board, depth, 0, [], nil, nil, net, nil, nil,
     true, [rootMove], false, true, table, 0, alpha, false, nil, false, nil,
-    false, nil, false, nil, false, false, false, nil, nil, false, beta, false, false, @pv);
+    false, nil, false, nil, false, false, false, nil, nil, false, beta, false, false, @pv, nil, @mdp);
   Require(Result.Complete and (Result.Move = rootMove), 'root restriction');
   Require(CompareMem(@saved, @board, SizeOf(board)), 'undo');
 end;
@@ -207,6 +207,55 @@ begin
   AtomicTTFree(table);
 end;
 
+procedure CheckMateWindows;
+var r: TAtomicSearchResult; index: SizeInt;
+begin
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  ForceMove('g1f3');
+  table := AtomicTTCreateBytes(1024 * 1024);
+  mdp.Measure := true;
+  mdp.Enabled := false;
+  r := Solve(2, AtomicMateScore - 1, AtomicMateScore);
+  Require((mdp.LowerCuts = 1) and (r.Nodes > 1), 'observe without pruning');
+  AtomicTTClear(table);
+  mdp.Enabled := true;
+  r := Solve(2, AtomicMateScore - 1, AtomicMateScore);
+  Require((r.Nodes = 1) and (r.Score = AtomicMateScore - 1) and
+    (mdp.LowerCuts = 2) and (r.PV.Count = 0), 'lower mate limit');
+  r := Solve(2, -AtomicMateScore, -AtomicMateScore + 1);
+  Require((r.Nodes = 1) and (r.Score = -AtomicMateScore + 1) and
+    (mdp.UpperCuts = 1) and (r.PV.Count = 0), 'upper mate limit');
+  Require(AtomicTTFindIndex(table, childKey) < 0, 'no fabricated score on cutoff');
+  r := Solve(2, AtomicMateScore - 2, AtomicMateScore - 1);
+  Require(r.Nodes > 1, 'open window just inside limit');
+  board.Rule50 := 99;
+  r := Solve(2, AtomicMateScore - 1, AtomicMateScore);
+  Require((r.Score = 0) and (mdp.LowerCuts = 2), 'draw before pruning');
+  AtomicTTFree(table);
+
+  // White mates in three plies. The stored black child has a negative
+  // score relative to that child, including when reused across searches.
+  SetBoard('rnbqkb1r/pp1pp1pp/2p4n/8/3P4/2N5/PPP1PPPP/R1BQKB1R w KQkq - 0 5', board);
+  AtomicRefresh(board);
+  ForceMove('c1g5');
+  table := AtomicTTCreateBytes(1024 * 1024);
+  AtomicTTNewSearch(table);
+  r := Solve(3, -Infinity, Infinity);
+  Require((r.Score = AtomicMateScore - 3) and (r.PV.Count = 3), 'positive root mate');
+  index := AtomicTTFindIndex(table, childKey);
+  Require((index >= 0) and table^.Entries[index].MatePruning and
+    (table^.Entries[index].Score = -AtomicMateScore + 2), 'negative mate in TT');
+  AtomicTTNewSearch(table);
+  r := Solve(3, 0, 1);
+  Require((r.Nodes = 1) and (r.Score = AtomicMateScore - 3) and
+    (table^.ReusedScores = 1), 'old negative mate distance');
+  mdp.Enabled := false;
+  r := Solve(3, 0, 1);
+  Require(r.Nodes > 1, 'pruning mode must match even with direct API reuse');
+  AtomicTTFree(table);
+end;
+
 var mode: TAtomicDeeperTT;
 begin
   New(net);
@@ -217,6 +266,9 @@ begin
     CheckPolicy(mode, true);
   end;
   RealMate;
+  mdp.Enabled := true;
+  RealMate;
+  CheckMateWindows;
   CheckPersistence;
   CheckNetworkSwitch(false);
   CheckNetworkSwitch(true);
