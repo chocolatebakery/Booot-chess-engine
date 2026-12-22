@@ -467,6 +467,124 @@ begin
   Writeln('Null move pruning OK');
 end;
 
+var lmp: TAtomicLMP; targetKey: Int64; visited: boolean;
+
+function WatchLateMove(context: Pointer): boolean;
+begin
+  if board.Key = targetKey then visited := true;
+  Result := false;
+end;
+
+procedure CheckLateMoves;
+var history: TAtomicQuietHistory; undo: TAtomicUndo; i: SizeInt;
+    r, baseline: TAtomicSearchResult; repeatKey: Int64;
+
+  // Make a selected quiet the last move in the list and observe whether
+  // its child is actually entered. The large beta prevents early cutoffs.
+  procedure Target(const first, last: string);
+  var child: TBoard; dest, piece: integer;
+  begin
+    ForceMove(first);
+    child := board;
+    AtomicMakeMove(rootMove, child, undo);
+    piece := child.Pos[Ord(last[1])-Ord('a')+8*(Ord(last[2])-Ord('1'))];
+    dest := Ord(last[3])-Ord('a')+8*(Ord(last[4])-Ord('1'));
+    FillChar(history, SizeOf(history), 0);
+    history[piece, dest] := -8000;
+    Require(AtomicTryUciMove(last, child, undo), 'LMP fixture ' + last);
+    targetKey := child.Key;
+    repeatKey := AtomicRepetitionKey(child);
+  end;
+
+  function Run(mode: TAtomicLMPMode; const keys: array of Int64;
+    depth: integer = 3; alpha: integer = -4001; beta: integer = -4000): TAtomicSearchResult;
+  var saved: TBoard;
+  begin
+    saved := board;
+    visited := false;
+    FillChar(lmp, SizeOf(lmp), 0);
+    lmp.Mode := mode;
+    Result := AtomicAdvancedSearch(board, depth, 0, keys, nil, nil, net, WatchLateMove, nil,
+      true, [rootMove], false, true, table, 0, alpha, false, nil, true, @history,
+      false, nil, false, nil, false, false, false, nil, nil, false, beta, false, false,
+      @pv, nil, nil, nil, nil, @lmp);
+    Require(Result.Complete and (Result.Move = rootMove), 'LMP root');
+    Require(CompareMem(@saved, @board, SizeOf(board)), 'LMP board restoration');
+  end;
+
+begin
+  Require((AtomicBoootLMPLimit(2, false) = 4) and (AtomicBoootLMPLimit(2, true) = 9)
+    and (AtomicBoootLMPLimit(3, false) = 7) and (AtomicBoootLMPLimit(3, true) = 14)
+    and (AtomicBoootLMPLimit(16, true) = 0), 'Booot count thresholds');
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  table := nil;
+  Target('g1f3', 'b8c6');
+  baseline := Run(lmOff, []);
+  Require(visited, 'LMP baseline');
+  Target('g1f3', 'b8c6');
+  r := Run(lmAudit, []);
+  Require(visited and (r.Score = baseline.Score) and (r.Nodes = baseline.Nodes)
+    and (lmp.Candidates > 0) and (lmp.Candidates = lmp.Verified), 'LMP audit');
+  Target('g1f3', 'b8c6');
+  r := Run(lmOn, []);
+  Require(not visited and (lmp.Candidates > 0) and (lmp.Verified = 0)
+    and (r.Nodes < baseline.Nodes), 'ordinary late quiet');
+  Target('g1f3', 'b8c6');
+  r := Run(lmOn, [repeatKey, repeatKey]);
+  Require(visited, 'LMP must keep a repetition');
+  Target('g1f3', 'b8c6');
+  r := Run(lmOn, [], 2);
+  Require(visited and (lmp.Candidates = 0), 'LMP last ply');
+  Target('g1f3', 'b8c6');
+  r := Run(lmOn, [], 3, -Infinity, Infinity);
+  Require(visited and (lmp.Candidates = 0), 'LMP PV window');
+  Target('g1f3', 'b8c6');
+  r := Run(lmOn, [], 3, -AtomicMateScore + 1, -AtomicMateScore + 2);
+  Require(visited and (lmp.Candidates = 0), 'LMP mate window');
+  Target('g1f3', 'e7e5');
+  r := Run(lmOn, []);
+  Require(visited and (lmp.Candidates > 0), 'LMP offered pawn');
+  Require(AtomicTryUciMove('g1f3', board, undo) and AtomicTryUciMove('g8f6', board, undo), 'LMP setup');
+  Target('a2a3', 'f6g4');
+  r := Run(lmOn, []);
+  Require(visited and (lmp.Candidates > 0), 'LMP quiet blast threat');
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  Require(AtomicTryUciMove('g1f3', board, undo) and AtomicTryUciMove('a7a6', board, undo), 'LMP defence');
+  Target('f3g5', 'f7f6');
+  r := Run(lmOn, []);
+  Require(visited and (lmp.Candidates = 0), 'LMP blast defence');
+  SetBoard('rnbqkbnr/ppp1pppp/8/3p4/5N2/8/PPPPPPPP/RNBQKB1R w KQkq - 0 1', board);
+  AtomicRefresh(board);
+  Target('h2h3', 'b8c6');
+  r := Run(lmOn, []);
+  Require(visited and (lmp.Candidates > 0), 'LMP collateral sacrifice via f4d5');
+  SetBoard('rnbqkbnr/pppppppp/8/1P6/8/8/P1PPPPPP/RNBQKBNR w KQkq - 0 1', board);
+  AtomicRefresh(board);
+  Target('h2h3', 'c7c5');
+  r := Run(lmOn, []);
+  Require(visited and (lmp.Candidates > 0), 'LMP en passant via b5c6');
+  SetBoard('rnbqkbnr/pppp1ppp/4p3/8/8/3P4/PPP1PPPP/RNBQKBNR w KQkq - 0 1', board);
+  AtomicRefresh(board);
+  Target('h2h3', 'f8b4');
+  r := Run(lmOn, []);
+  Require(visited and (lmp.Candidates > 0), 'LMP quiet check');
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  Target('g1f3', 'b8c6');
+  table := AtomicTTCreateBytes(1024 * 1024);
+  r := Run(lmOn, []);
+  i := AtomicTTFindIndex(table, childKey);
+  Require((i >= 0) and table^.Entries[i].LateMove, 'LMP mode stored');
+  table^.Entries[i].Bound := 1;
+  table^.Entries[i].Score := 12345;
+  r := Run(lmOff, []);
+  Require((r.Nodes > 1) and (r.Score <> -12345), 'LMP score isolation');
+  AtomicTTFree(table);
+  Writeln('Late move pruning OK');
+end;
+
 var mode: TAtomicDeeperTT;
 begin
   New(net);
@@ -485,6 +603,7 @@ begin
   CheckNetworkSwitch(true);
   CheckReverseFutility;
   CheckNullMove;
+  CheckLateMoves;
   Dispose(net);
   Writeln('Deeper TT policies, windows, mate distances and draws OK');
 end.

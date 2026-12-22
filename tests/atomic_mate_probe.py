@@ -38,15 +38,26 @@ def rfp_counters(row):
     return results
 
 
-def nmp_counters(row):
-    line, = [x for x in row['log'] if x.startswith('info string nmp ')]
+def mode_counters(row, name):
+    line, = [x for x in row['log'] if x.startswith(f'info string {name} ')]
     parts = line.split()[3:]
     return dict(zip(parts[::2], map(int, parts[1::2]), strict=True))
 
 
+def nmp_counters(row):
+    return mode_counters(row, 'nmp')
+
+
+def lmp_counters(row):
+    return mode_counters(row, 'lmp')
+
+
+MODES = {'NullMovePruning': 'nmp', 'LateMovePruning': 'lmp'}
+
+
 def sample(session, cases, go, enabled, diagnostics, option='MateDistancePruning'):
     mode = str(enabled).lower()
-    if option == 'NullMovePruning':
+    if option in MODES:
         mode = 'on' if enabled else 'off'
     session.send(f'setoption name {option} value {mode}')
     session.send(f'setoption name SearchDiagnostics value {str(diagnostics).lower()}')
@@ -56,13 +67,14 @@ def sample(session, cases, go, enabled, diagnostics, option='MateDistancePruning
         if not row['trace'] or (go.startswith('go depth ') and
                                 row['trace'][-1][0] != int(go.split()[2])):
             raise RuntimeError((name, row))
-        if diagnostics and option == 'NullMovePruning':
+        if diagnostics and option in MODES:
+            name_key = MODES[option]
             if enabled:
-                row['nmp'] = nmp_counters(row)
-                if row['nmp']['mode'] != 2:
-                    raise RuntimeError('wrong null move mode')
-            elif any(x.startswith('info string nmp ') for x in row['log']):
-                raise RuntimeError('null move pruning still active')
+                row[name_key] = mode_counters(row, name_key)
+                if row[name_key]['mode'] != 2:
+                    raise RuntimeError(f'wrong {option} mode')
+            elif any(x.startswith(f'info string {name_key} ') for x in row['log']):
+                raise RuntimeError(f'{option} still active')
         elif diagnostics and option == 'ReverseFutility':
             row['rfp'] = rfp_counters(row)
             if any(d['enabled'] != int(enabled) for d in row['rfp'].values()):
@@ -81,7 +93,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine', type=Path)
     parser.add_argument('out', type=Path)
-    parser.add_argument('--option', choices=['MateDistancePruning', 'ReverseFutility', 'NullMovePruning'],
+    parser.add_argument('--option', choices=['MateDistancePruning', 'ReverseFutility', *MODES],
                         default='MateDistancePruning')
     args = parser.parse_args()
     args.out.mkdir(parents=True)
@@ -110,6 +122,11 @@ def main():
                             raise AssertionError((name, off['trace'], on['trace']))
                 if i < 0:
                     for k, rows in pair.items():
+                        if args.option == 'LateMovePruning':
+                            if k == 'on':
+                                print(label, k, 'skipped', sum(r['lmp']['candidates'] for r in rows.values()),
+                                      flush=True)
+                            continue
                         if args.option == 'NullMovePruning':
                             if k == 'on':
                                 print(label, k, {f: sum(r['nmp'][f] for r in rows.values())

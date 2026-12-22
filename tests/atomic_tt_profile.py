@@ -148,7 +148,8 @@ end;
     Exit(value);
   end;
   if mask = 0 then raise Exception.Create('missing TT cutoff');''')
-    s = replace(s, '    Inc(searched);\n    if value > Result then', '''    Inc(searched);
+    marker = '    if value > Result then begin Result := value; bestMove := move; end;'
+    s = replace(s, marker, '''
     if (storedMove <> 0) and (move = storedMove) then
     begin
       Inc(TTCounts[mask, 5]);
@@ -159,7 +160,7 @@ end;
         if searched = 1 then Inc(TTCounts[mask, 8]);
       end;
     end;
-    if value > Result then''')
+''' + marker)
     path.write_text(s, encoding='utf8')
     path = dest / 'uAtomicUci.pas'
     s = path.read_text(encoding='utf-8-sig')
@@ -192,8 +193,11 @@ def main():
     parser.add_argument('--reversible', action='store_true')
     parser.add_argument('--deeper', choices=('off', 'exact', 'bounds', 'all'), default='off')
     parser.add_argument('--no-lmr', action='store_true')
+    parser.add_argument('--lmp', action='store_true')
     args = parser.parse_args()
     options = dict(ReversibleTT=str(args.reversible).lower(), DeeperTT=args.deeper)
+    if args.lmp:
+        options['LateMovePruning'] = 'on'
     if args.no_lmr:
         options['LMR'] = 'false'
     out = args.out.resolve()
@@ -208,6 +212,8 @@ def main():
         results = []
         for engine in (args.release, profile):
             row = run(engine, pos, f'go depth {args.depth}', options=options)
+            if args.lmp and 'option name LateMovePruning type combo default off var off var audit var on' not in row['log']:
+                raise ValueError('Expected LateMovePruning support')
             if 'option name ReversibleTT type check default false' not in row['log']:
                 raise ValueError('Expected ReversibleTT support')
             if 'option name DeeperTT type combo default off var off var exact var bounds var all' not in row['log']:
