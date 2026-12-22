@@ -2,7 +2,7 @@
 
 22 de dezembro de 2026. A [versão anterior](SEARCH_RFP_20261222.md) está preservada em `checkpoint/pre-nmp-20261222`, commit `077e39e`. O novo executável Win64 é `build/search_nmp/release/booot_atomic.exe`, SHA-256 `b197543efb1eefd0f4e238266e4ff1a3fa49458b7292cf64fab0cb4ca1f233da`.
 
-**Decisão — manter `NullMovePruning=off` e passar a um SPRT emparelhado.** A redução do tempo à profundidade 6 e o aumento da profundidade com tempo fixo justificam um teste de força. Há cortes contrariados pela pesquisa normal e uma possível regressão tática. O datagen mantém a configuração anterior.
+**Decisão após o SPRT — manter `NullMovePruning=off`.** O Booot pesquisou mais fundo no primeiro lance fora do livro, mas o ensaio com a v17 terminou inconclusivo ao atingir 600 pares. Conservamos os modos `audit` e `on` para reavaliação com uma nova rede. O datagen mantém a configuração anterior.
 
 ## Herança do Booot
 
@@ -68,10 +68,36 @@ O ensaio de integração no Cute Chess usou as quatro aberturas reservadas. A ca
 
 O SPRT usa as primeiras 600 aberturas distintas de `lichess-604.pgn`, oito meios-lances de livro, cores invertidas, relógio `5+0.1`, uma thread e 16 MiB por motor. Ambos usam o mesmo executável e a v17. Apenas `NullMovePruning` varia. O modelo pentanomial testa 0 contra +10 Elo com erros de 5%, em lotes de 30 pares. Sem cruzar uma fronteira até aos 600 pares, o resultado fica inconclusivo.
 
-Na raiz do workspace, em CMD ou PowerShell, iniciar o teste numa pasta nova.
+## Resultado do SPRT com a v17
+
+A campanha local `build/search_nmp/sprt_01` terminou em 20 lotes, com 600 pares completos. A tabela mostra o desempenho da versão com a poda ligada.
+
+| Cor | Vitórias | Empates | Derrotas | Pontos | Percentagem |
+|---|---:|---:|---:|---:|---:|
+| Brancas | 310 | 80 | 210 | 350/600 | 58,33% |
+| Pretas | 217 | 58 | 325 | 246/600 | 41,00% |
+| Total | 527 | 138 | 535 | 596/1 200 | 49,67% |
+
+O pentanomial para 0, ½, 1, 1½ e 2 pontos por par foi `[78, 61, 329, 55, 77]`. Dos 329 pares equilibrados, 318 tiveram uma vitória de cada versão e 11 tiveram dois empates. As brancas somaram 58,67% dos pontos no conjunto. Cada versão jogou a mesma abertura com ambas as cores.
+
+O LLR variou entre −1,953 e +0,134 nos fechos de lote e terminou em **−1,182**, dentro dos limites de ±2,944. A decisão foi `inconclusive_max_pairs`. A estimativa pontual foi −2,3 Elo. O intervalo descritivo aproximado de 95% vai de −17,7 a +13,1 Elo, usando a variância amostral das pontuações por par e a transformação logística. Os resultados continuam compatíveis com perda, igualdade ou ganho de força.
+
+### Profundidade nas partidas
+
+Comparei a última linha UCI `info depth` antes de `bestmove` no primeiro lance das brancas após os oito meios-lances de livro. Os 600 pares começaram essa pesquisa com a mesma posição e o mesmo relógio. A profundidade média foi 7,10 com a poda e 6,32 sem ela. A versão com poda chegou mais fundo em 370 aberturas, igualou a profundidade em 226 e ficou abaixo em quatro. As duas escolheram o mesmo lance em 509 aberturas. A medição cobre apenas esta primeira decisão, antes de as partidas poderem divergir.
+
+### Verificações
+
+Confirmei os hashes dos oito ficheiros de entrada, a configuração UCI, as 600 aberturas distintas e as cores invertidas. Reproduzi os lances dos PGN e confrontei os resultados com os logs. Os 20 resultados cumulativos e o resultado final coincidiram com o recálculo. Não houve derrotas por tempo nem falhas de processo.
+
+O Fairy confirmou que os dois casos `0000` dos lotes 16 e 20 eram terminais. Nos jogos 33 e 34 do lote 5, `d3h7` era legal e todas as 31 defesas permitiam uma explosão vencedora imediata. Mantiveram-se os quatro resultados.
+
+## Reprodução
+
+Para repetir o confronto numa pasta nova a partir da raiz do workspace, em CMD ou PowerShell, usar o comando seguinte. A campanha original fica preservada.
 
 ```text
-python Booot-chess-engine/tests/blast_sprt.py --option NullMovePruning --output build/search_nmp/sprt_01 --concurrency 6
+python Booot-chess-engine/tests/blast_sprt.py --option NullMovePruning --output build/search_nmp/sprt_02 --concurrency 6
 ```
 
 Para repetir apenas as medições de velocidade, usar outra pasta nova.
