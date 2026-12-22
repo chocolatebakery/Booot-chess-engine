@@ -623,6 +623,86 @@ begin
   Writeln(tag, ' pruning OK');
 end;
 
+procedure CheckDeltaPruning;
+const
+  PairFen = '7k/8/6n1/1n6/3P4/P7/7P/1N2N2K w - - 0 1';
+var savedNet: PAtomicNetwork; stats: TAtomicMovePruning;
+    r, baseline: TAtomicSearchResult; index: SizeInt; protectedCount: integer;
+
+  procedure Setup(const fen, uci: string);
+  begin
+    SetBoard(fen, board);
+    AtomicRefresh(board);
+    ForceMove(uci);
+  end;
+
+  // The forced root window is the negation of the desired qsearch window.
+  function Run(mode: TAtomicMovePruningMode; alpha: integer; width: integer = 1;
+    depth: integer = 1): TAtomicSearchResult;
+  var saved: TBoard;
+  begin
+    saved := board;
+    FillChar(stats, SizeOf(stats), 0);
+    stats.Mode := mode;
+    Result := AtomicAdvancedSearch(board, depth, 0, [], nil, nil, net, nil, nil,
+      true, [rootMove], true, true, table, 0, -alpha-width, false, nil, false, nil,
+      false, nil, false, nil, false, false, false, nil, nil, false, -alpha, false, false,
+      @pv, nil, nil, nil, nil, nil, nil, @stats);
+    Require(Result.Complete and (Result.Move = rootMove), 'delta root');
+    Require(CompareMem(@saved, @board, SizeOf(board)), 'delta board restoration');
+  end;
+
+begin
+  savedNet := net;
+  New(net);
+  FillChar(net^, SizeOf(net^), 0);
+  table := nil;
+  Setup(PairFen, 'h2h3');
+  baseline := Run(lmOff, 80);
+  r := Run(lmAudit, 80);
+  Require((r.Nodes = baseline.Nodes) and (r.Score = baseline.Score) and
+    (stats.Candidates = 1) and (stats.Verified = 1), 'delta audit');
+  r := Run(lmOn, 79);
+  Require((r.Nodes = baseline.Nodes) and (stats.Candidates = 0), 'delta below margin');
+  r := Run(lmOn, 80);
+  Require((r.Nodes = baseline.Nodes - 1) and (stats.Candidates = 1) and
+    (stats.Verified = 0) and (r.Score = -80), 'delta margin and first capture');
+  r := Run(lmOn, 80, 2);
+  Require(stats.Candidates = 0, 'delta PV');
+  r := Run(lmOn, AtomicMateScore - 3);
+  Require(stats.Candidates = 0, 'delta mate window');
+
+  // Same targets, one of them just moved. Exactly one of the two
+  // otherwise identical orders should protect the second capture.
+  Setup('7k/8/6n1/1n6/3P4/8/P7/1N2N2K w - - 0 1', 'a2a3');
+  r := Run(lmOn, 80);
+  protectedCount := Ord(stats.Candidates = 0);
+  Setup('7k/8/6n1/1n6/8/P2P4/8/1N2N2K w - - 0 1', 'd3d4');
+  r := Run(lmOn, 80);
+  Require(protectedCount + Ord(stats.Candidates = 0) = 1, 'delta previous destination');
+  Setup('7k/8/6n1/1n6/3N4/N7/7P/1N2N2K w - - 0 1', 'h2h3');
+  r := Run(lmOn, 800);
+  Require(stats.Candidates = 0, 'delta equal exchanges');
+
+  // The knight loses 200 but vacates the e3-c5 diagonal for mate.
+  Setup('8/1p1k2pp/2pPb3/p1K5/3n4/4b3/PPP2NPP/R5R1 w - - 0 24', 'g2g3');
+  r := Run(lmOn, 800);
+  Require(r.Score = -AtomicMateScore + 2, 'delta discovered mate');
+  Setup(Initial, 'g1f3');
+  table := AtomicTTCreateBytes(1024 * 1024);
+  r := Run(lmOn, 80, 1, 2);
+  index := AtomicTTFindIndex(table, childKey);
+  Require((index >= 0) and table^.Entries[index].Delta, 'delta TT mode');
+  table^.Entries[index].Bound := 1;
+  table^.Entries[index].Score := 12345;
+  r := Run(lmOff, 80, 1, 2);
+  Require((r.Nodes > 1) and (r.Score <> -12345), 'delta TT score isolation');
+  AtomicTTFree(table);
+  Dispose(net);
+  net := savedNet;
+  Writeln('Delta pruning OK');
+end;
+
 var mode: TAtomicDeeperTT;
 begin
   New(net);
@@ -643,6 +723,7 @@ begin
   CheckNullMove;
   CheckQuietPruning(false);
   CheckQuietPruning(true);
+  CheckDeltaPruning;
   Dispose(net);
   Writeln('Deeper TT policies, windows, mate distances and draws OK');
 end.

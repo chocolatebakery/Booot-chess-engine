@@ -15,6 +15,7 @@ const
   AtomicCaptureVictimWeightMax = 200;
   AtomicQuietHistoryLimit = 8192;
   AtomicRFPMaxDepth = 2;
+  AtomicDeltaMargin = 80;
 
 type
   TAtomicBlastOption = (abWin, abLMR, abQ);
@@ -50,19 +51,22 @@ type
     end;
   end;
   PAtomicNMP = ^TAtomicNMP;
-  TAtomicQuietPruningMode = (lmOff, lmAudit, lmOn);
-  TAtomicQuietPruning = record
-    Mode: TAtomicQuietPruningMode;
+  TAtomicMovePruningMode = (lmOff, lmAudit, lmOn);
+  TAtomicMovePruning = record
+    Mode: TAtomicMovePruningMode;
     Candidates, Verified, Misses, Mates: Int64;
     Sample: record
       Depth, Ordinal, Limit, Eval, Beta, Score: integer;
       Path: TAtomicPVLine;
     end;
   end;
-  PAtomicQuietPruning = ^TAtomicQuietPruning;
-  TAtomicLMPMode = TAtomicQuietPruningMode;
-  TAtomicLMP = TAtomicQuietPruning;
-  PAtomicLMP = PAtomicQuietPruning;
+  PAtomicMovePruning = ^TAtomicMovePruning;
+  TAtomicQuietPruningMode = TAtomicMovePruningMode;
+  TAtomicQuietPruning = TAtomicMovePruning;
+  PAtomicQuietPruning = PAtomicMovePruning;
+  TAtomicLMPMode = TAtomicMovePruningMode;
+  TAtomicLMP = TAtomicMovePruning;
+  PAtomicLMP = PAtomicMovePruning;
   // Keep the 64-bit keys and 32-bit values naturally aligned. Only the
   // option booleans need individual bits. FPC uses 32 bytes per entry.
   TAtomicMoveEntry = {$IFDEF FPC}bitpacked{$ENDIF} record
@@ -74,7 +78,7 @@ type
     // Search depth is at most 64. Rule50 >= 100 is terminal before probing.
     Depth, Rule50: byte;
     Bound: 0..3; // 0 empty, 1 exact, 2 lower, 3 upper
-    NullMove, LateMove, Futility: boolean;
+    NullMove, LateMove, Futility, Delta: boolean;
     Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty, BoootContinuationUpdates, CounterMoves, CaptureHistory, RootCaptureHistory, BoootLMR, BoootImproving, MatePruning, ReverseFutility: boolean;
     BlastOptions: TAtomicBlastOptions;
   end;
@@ -144,7 +148,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   useBoootLMR: boolean = false; useBoootImproving: boolean = false;
   pv: PAtomicPVTable = nil; blast: PAtomicBlastConfig = nil;
   matePruning: PAtomicMatePruning = nil; rfp: PAtomicRFP = nil;
-  nmp: PAtomicNMP = nil; lmp: PAtomicLMP = nil; fp: PAtomicQuietPruning = nil): TAtomicSearchResult;
+  nmp: PAtomicNMP = nil; lmp: PAtomicLMP = nil; fp: PAtomicMovePruning = nil;
+  delta: PAtomicMovePruning = nil): TAtomicSearchResult;
 
 implementation
 
@@ -297,8 +302,8 @@ type
   TAdvancedState = record
     Probe: PAdvancedState;
     NMP: PAtomicNMP;
-    LMP, FP: PAtomicQuietPruning;
-    UseLMP, UseFP, QuietPruning: boolean;
+    LMP, FP, Delta: PAtomicMovePruning;
+    UseLMP, UseFP, UseDelta, QuietPruning: boolean;
     UseNMP, NullTerminal, TrackPath: boolean;
     NullPly: integer;
     PV: PAtomicPVTable;
@@ -421,6 +426,7 @@ begin
      (entry^.NullMove <> state.UseNMP) or
      (entry^.LateMove <> state.UseLMP) or
      (entry^.Futility <> state.UseFP) or
+     (entry^.Delta <> state.UseDelta) or
      (entry^.BlastOptions <> state.BlastOptions) or
      (entry^.QuietHistory <> state.UseQuietHistory) or
      (entry^.KillerMoves <> state.UseKillerMoves) or
@@ -477,6 +483,7 @@ begin
   entry^.NullMove := state.UseNMP;
   entry^.LateMove := state.UseLMP;
   entry^.Futility := state.UseFP;
+  entry^.Delta := state.UseDelta;
   entry^.BlastOptions := state.BlastOptions;
   entry^.QuietHistory := state.UseQuietHistory;
   entry^.KillerMoves := state.UseKillerMoves;
@@ -899,7 +906,33 @@ begin
   Result := true;
 end;
 
-procedure AuditQuietMove(var stats: TAtomicQuietPruning; const state: TAdvancedState;
+// Booot FV's stand pat + DeltaMargin test for a losing exchange.
+// Keep equal trades and all positive gains, including collateral gains.
+function DeltaNode(var board: TBoard; const moves: TMoveList;
+  count, standPat, alpha, beta: integer): boolean;
+var win: integer;
+begin
+  Result := (count > 1) and (beta = alpha + 1) and
+    (alpha > -AtomicMateScore + AtomicSearchMaxPly) and
+    (beta < AtomicMateScore - AtomicSearchMaxPly) and
+    (standPat + AtomicDeltaMargin <= alpha) and (board.Rule50 < 90) and
+    (board.EnPassSq = NonSq) and EnoughPruningMaterial(board) and
+    ((KingAttacks[board.KingSq[White]] and Only[board.KingSq[Black]]) = 0) and
+    not AtomicWinningCaptureInList(board, moves, count, win) and
+    not AtomicUnderBlastThreat(board);
+end;
+
+function DeltaCandidate(var board: TBoard; move, hashMove, previous: integer): boolean;
+begin
+  Result := false;
+  if (move = hashMove) or ((move and CapPromoFlag) <> CaptureFlag) or
+     (((move shr 6) and 63) = ((previous shr 6) and 63)) then Exit;
+  if AtomicCaptureGain(move, board) >= 0 then Exit;
+  // Even a negative exchange can give discovered mate or open a new ray.
+  Result := AtomicCaptureTactic(move, board) = actMaterial;
+end;
+
+procedure AuditPrunedMove(var stats: TAtomicMovePruning; const state: TAdvancedState;
   ply, depth, ordinal, limit, beta, score: integer);
 begin
   Inc(stats.Verified);
@@ -944,7 +977,7 @@ var outcome: TAtomicOutcome; moves, oldQuiet, oldCaptures: TMoveList;
     defend, hasWin, measureLMR, checkWin, rfpCandidate, nullCut: boolean;
     win, hashMove, nullScore, lmpLimit: integer;
     fpGap, fpMargin, ordinal: integer;
-    lateCandidate, fpCandidate, quietImproving: boolean;
+    lateCandidate, fpCandidate, quietImproving, deltaEligible, deltaAudit: boolean;
 begin
   if state.PV <> nil then state.PV^.Lines[ply].Count := 0;
   if ((state.NodeLimit > 0) and (state.Nodes >= state.NodeLimit)) or
@@ -1062,6 +1095,7 @@ begin
   Result := -AtomicMateScore - 1;
   // One extra defensive turn per quiescence path. Search all legal replies
   // (including counter-wins and draws) without treating the threat as check.
+  deltaEligible := false;
   defend := (scope = amsTactical) and (abQ in state.BlastOptions) and
     not state.DefenceUsed and AtomicUnderBlastThreat(board);
   if defend then
@@ -1075,6 +1109,11 @@ begin
     Result := StaticScore(board, ply, state);
     if Result >= beta then Exit;
     if Result > alpha then alpha := Result;
+    if (state.Delta <> nil) and DeltaNode(board, moves, count, Result, alpha, beta) then
+    begin
+      deltaEligible := true;
+      state.StaticEvaluations[ply] := Result;
+    end;
   end;
 
   if quiescence then hashMove := TableMove(board, state.MoveTable);
@@ -1104,6 +1143,20 @@ begin
   begin
     move := moves[i].move;
     if state.TrackPath then state.Path.Moves[ply] := move;
+    // Always search the first tactical move, even in a null window.
+    deltaAudit := deltaEligible and (searched > 0) and DeltaCandidate(board, move, hashMove,
+      state.Path.Moves[ply - 1]);
+    if deltaAudit then
+    begin
+      Inc(state.Delta^.Candidates);
+      if state.UseDelta then
+      begin
+        // Match FV's fail-soft estimate. The estimate never exceeds alpha.
+        value := state.StaticEvaluations[ply] + AtomicDeltaMargin;
+        if value > Result then Result := value;
+        Continue;
+      end;
+    end;
     if (state.Continuation <> nil) or (state.CounterMoves <> nil) then
       AtomicRecordMoveContext(state.Contexts[ply], board, move, inCheck);
     AtomicMakeMove(move, board, undo);
@@ -1216,10 +1269,12 @@ begin
     AtomicUnmakeMove(board, undo);
     if state.Aborted then Break;
     Inc(searched);
+    if deltaAudit then
+      AuditPrunedMove(state.Delta^, state, ply, depth, i + 1, AtomicDeltaMargin, beta, value);
     if lateCandidate then
-      AuditQuietMove(state.LMP^, state, ply, depth, searched, lmpLimit, beta, value);
+      AuditPrunedMove(state.LMP^, state, ply, depth, searched, lmpLimit, beta, value);
     if fpCandidate then
-      AuditQuietMove(state.FP^, state, ply, depth, ordinal, fpMargin, beta, value);
+      AuditPrunedMove(state.FP^, state, ply, depth, ordinal, fpMargin, beta, value);
     if value > Result then begin Result := value; bestMove := move; end;
     if value > alpha then
     begin
@@ -1324,7 +1379,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   useRootCaptureHistory: boolean; rootBeta: integer; useBoootLMR, useBoootImproving: boolean;
   pv: PAtomicPVTable; blast: PAtomicBlastConfig;
   matePruning: PAtomicMatePruning; rfp: PAtomicRFP; nmp: PAtomicNMP; lmp: PAtomicLMP;
-  fp: PAtomicQuietPruning): TAtomicSearchResult;
+  fp, delta: PAtomicMovePruning): TAtomicSearchResult;
 var scratch: array of TAdvancedState;
     state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
@@ -1391,8 +1446,13 @@ begin
     state.FP := fp;
     state.UseFP := fp^.Mode = lmOn;
   end;
+  if (delta <> nil) and (delta^.Mode <> lmOff) and (net <> nil) and useQuiescence then
+  begin
+    state.Delta := delta;
+    state.UseDelta := delta^.Mode = lmOn;
+  end;
   state.QuietPruning := (state.LMP <> nil) or (state.FP <> nil);
-  state.TrackPath := (state.RFPStats <> nil) or ((state.NMP <> nil) and (state.NMP^.Mode = nmAudit))
+  state.TrackPath := (state.Delta <> nil) or (state.RFPStats <> nil) or ((state.NMP <> nil) and (state.NMP^.Mode = nmAudit))
     or ((state.LMP <> nil) and (state.LMP^.Mode = lmAudit))
     or ((state.FP <> nil) and (state.FP^.Mode = lmAudit));
   state.UseQuiescence := useQuiescence;

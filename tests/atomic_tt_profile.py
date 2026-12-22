@@ -195,10 +195,13 @@ def main():
     parser.add_argument('--no-lmr', action='store_true')
     parser.add_argument('--lmp', action='store_true')
     parser.add_argument('--fp', action='store_true')
+    parser.add_argument('--delta', action='store_true')
     args = parser.parse_args()
     options = dict(ReversibleTT=str(args.reversible).lower(), DeeperTT=args.deeper)
     if args.lmp:
         options['LateMovePruning'] = 'on'
+    if args.delta:
+        options['DeltaPruning'] = 'on'
     if args.fp:
         options['FutilityPruning'] = 'on'
     if args.no_lmr:
@@ -215,6 +218,8 @@ def main():
         results = []
         for engine in (args.release, profile):
             row = run(engine, pos, f'go depth {args.depth}', options=options)
+            if args.delta and 'option name DeltaPruning type combo default off var off var audit var on' not in row['log']:
+                raise ValueError('Expected DeltaPruning support')
             if args.fp and 'option name FutilityPruning type combo default off var off var audit var on' not in row['log']:
                 raise ValueError('Expected FutilityPruning support')
             if args.lmp and 'option name LateMovePruning type combo default off var off var audit var on' not in row['log']:
