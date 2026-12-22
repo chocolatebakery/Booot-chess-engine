@@ -24,14 +24,16 @@ type
     Wins, LMRCandidates, LMRThreats, QNodes, QDefences: Int64;
   end;
   PAtomicBlastConfig = ^TAtomicBlastConfig;
-  TAtomicMoveEntry = record
+  // Keep the 64-bit keys and 32-bit values naturally aligned. Only the
+  // option booleans need individual bits. FPC uses 32 bytes per entry.
+  TAtomicMoveEntry = {$IFDEF FPC}bitpacked{$ENDIF} record
     Key: Int64;
-    Move: integer;
+    HistoryHash: QWord;
+    Move, Score: integer;
     // Looking up a move must not make an older score current.
     Age, ScoreAge: byte;
-    HistoryHash: QWord;
-    Network: PAtomicNetwork;
-    Score, Depth, Rule50: integer;
+    // Search depth is at most 64. Rule50 >= 100 is terminal before probing.
+    Depth, Rule50: byte;
     Bound: byte; // 0 empty, 1 exact, 2 lower, 3 upper
     Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty, BoootContinuationUpdates, CounterMoves, CaptureHistory, RootCaptureHistory, BoootLMR, BoootImproving: boolean;
     BlastOptions: TAtomicBlastOptions;
@@ -39,6 +41,7 @@ type
   TAtomicDeeperTT = (dtOff, dtExact, dtBounds, dtAll);
   TAtomicMoveTable = record
     Entries: array of TAtomicMoveEntry;
+    Network: PAtomicNetwork; // One immutable evaluator per private table.
     Mask: SizeUInt;
     Grouped, Reversible: boolean;
     Deeper: TAtomicDeeperTT;
@@ -136,6 +139,7 @@ begin
   try
     SetLength(Result^.Entries, count);
     Result^.Mask := count - 1;
+    Result^.Network := nil;
     Result^.Age := 0;
     Result^.ReusedEntries := 0;
     Result^.ReusedScores := 0;
@@ -352,7 +356,7 @@ begin
   entry := @state.MoveTable^.Entries[index];
   if (entry^.Bound = 0) or (entry^.Key <> board.Key) or
      (entry^.HistoryHash <> ScoreHistoryHash(state, board.Rule50)) or (entry^.Rule50 <> board.Rule50) or
-     (entry^.Network <> state.Net) or (entry^.Quiescence <> state.UseQuiescence) or
+     (entry^.Quiescence <> state.UseQuiescence) or
      (entry^.LMR <> state.UseLMR) or
      (entry^.BoootLMR <> state.UseBoootLMR) or
      (entry^.BoootImproving <> state.UseBoootImproving) or
@@ -400,7 +404,6 @@ begin
   entry^.HistoryHash := ScoreHistoryHash(state, board.Rule50);
   entry^.Age := state.MoveTable^.Age;
   entry^.ScoreAge := state.MoveTable^.Age;
-  entry^.Network := state.Net;
   entry^.Score := ToTableScore(score, ply);
   entry^.Depth := depth;
   entry^.Rule50 := board.Rule50;
@@ -923,6 +926,13 @@ begin
     else state.KillerMoves := @state.LocalKillerMoves;
   end;
   state.LMRStats := lmrStats;
+  // UCI invalidates before freeing the network. Direct callers may also
+  // reuse a table across networks, so bind it before the first root lookup.
+  if (moveTable <> nil) and (net <> nil) and (moveTable^.Network <> net) then
+  begin
+    if moveTable^.Network <> nil then AtomicTTClear(moveTable);
+    moveTable^.Network := net;
+  end;
   state.MoveTable := moveTable;
   if captureVictimWeight < AtomicCaptureVictimWeightMin then captureVictimWeight := AtomicCaptureVictimWeightMin;
   if captureVictimWeight > AtomicCaptureVictimWeightMax then captureVictimWeight := AtomicCaptureVictimWeightMax;

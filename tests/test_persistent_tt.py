@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from atomic_pv_probe import GAME, NET, START, iterations
-from test_atomic_pv import ENGINE, replay
+from test_atomic_pv import BASELINE, BASELINE_HASH, ENGINE, replay
 
 
 class Session:
@@ -131,6 +131,37 @@ class PersistentTT(unittest.TestCase):
                 self.assertEqual(tt['reused'] > 0, age == 2)
                 if moves:
                     self.assertIn(row['bestmove'], moves.split())
+
+    def test_hash_budget_by_worker(self):
+        self.s.send('setoption name Hash value 16')
+        # Rounding down to powers of two leaves 4 MiB unused with three groups.
+        for threads, mib in [(1, 16), (2, 16), (3, 12), (4, 16), (8, 16)]:
+            self.s.send(f'setoption name Threads value {threads}')
+            for age in (1, 2):
+                row = self.s.search(go='go depth 4')
+                tt = row['tt']
+                self.assertEqual((tt['age'], tt['tables'], tt['bytes']), (age, threads, mib * 1024**2))
+                self.assertEqual(tt['reused'] > 0, age == 2)
+
+    @unittest.skipUnless(BASELINE, 'BOOOT_PV_BASELINE not set')
+    def test_persistent_equivalence(self):
+        baseline = Session(BASELINE)
+        self.addCleanup(baseline.close)
+        baseline.setup()
+        for s, mib in ((baseline, BASELINE_HASH), (self.s, 16)):
+            s.send(f'setoption name Hash value {mib}')
+            s.send('setoption name PersistentTT value true')
+            s.send('setoption name Threads value 4')
+            s.send('setoption name GroupedTT value true')
+            s.send('setoption name ReversibleTT value true')
+            s.send('setoption name DeeperTT value all')
+        for ply in range(1, 16, 2):
+            position = ' '.join(GAME.split()[:3 + ply])
+            old, new = (s.search(position, 'go depth 5') for s in (baseline, self.s))
+            for key in ('trace', 'pv', 'bestmove'):
+                self.assertEqual(old[key], new[key], (ply, key))
+            for key in ('reused', 'cuts', 'age', 'tables'):
+                self.assertEqual(old['tt'][key], new['tt'][key], (ply, key))
 
     def test_failed_network_reload(self):
         cold = self.s.search()

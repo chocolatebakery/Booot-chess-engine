@@ -28,7 +28,7 @@ def instrument(dest):
     s = path.read_text(encoding='utf-8-sig')
     # Copy the actual option checks and bound predicate. The real probe below
     # still decides whether to cut. Assert agreement at every measured node.
-    config = s[s.index('(entry^.Network <>'):s.index(' then Exit;\n  if (entry^.Depth <> depth)')]
+    config = s[s.index('(entry^.Quiescence <>'):s.index(' then Exit;\n  if (entry^.Depth <> depth)')]
     bound = s[s.index('(entry^.Bound = 1) or'):s.index(';\n  if Result and (entry^.ScoreAge')]
     marker = 'function ProbeScore('
     s = replace(s, '\nimplementation\n', '''

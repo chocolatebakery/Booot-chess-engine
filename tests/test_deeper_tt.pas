@@ -101,9 +101,6 @@ begin
   entry.LMR := true;
   Check('search configuration', false);
   entry := original;
-  entry.Network := nil;
-  Check('network', false);
-  entry := original;
   entry.Rule50 := 89;
   Check('clock mismatch', false);
   board.Rule50 := 88;
@@ -120,6 +117,30 @@ begin
   r := Solve(2, -Infinity, Infinity);
   Require((r.Nodes > 1) and (r.PV.Count >= 2), 'full window must build PV');
   AtomicTTFree(table);
+end;
+
+procedure CheckNetworkSwitch(grouped: boolean);
+var first, other: PAtomicNetwork; r: TAtomicSearchResult; index: SizeInt;
+begin
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  ForceMove('g1f3');
+  table := AtomicTTCreateBytes(1024 * 1024, grouped);
+  first := net;
+  New(other);
+  other^ := first^;
+  r := Solve(2, -Infinity, Infinity);
+  index := AtomicTTFindIndex(table, childKey);
+  Require((index >= 0) and (table^.Network = first), 'bind first network');
+  table^.Entries[index].Score := 12345;
+  net := other;
+  r := Solve(2, 0, 1);
+  Require((r.Nodes > 1) and (table^.Network = other), 'reject previous network');
+  net := first;
+  r := Solve(2, 0, 1);
+  Require((r.Nodes > 1) and (table^.Network = first), 'rebind first network');
+  AtomicTTFree(table);
+  Dispose(other);
 end;
 
 procedure CheckPersistence;
@@ -197,6 +218,8 @@ begin
   end;
   RealMate;
   CheckPersistence;
+  CheckNetworkSwitch(false);
+  CheckNetworkSwitch(true);
   Dispose(net);
   Writeln('Deeper TT policies, windows, mate distances and draws OK');
 end.

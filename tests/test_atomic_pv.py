@@ -8,6 +8,9 @@ from atomic_pv_probe import GAME, START, iterations, run
 
 ENGINE = os.environ.get('BOOOT_TEST_ENGINE')
 BASELINE = os.environ.get('BOOOT_PV_BASELINE')
+# Set explicitly when the two TT formats have different bytes per entry.
+# Tree equivalence needs matching slot counts, including the collision mask.
+BASELINE_HASH = int(os.environ.get('BOOOT_PV_BASELINE_HASH', '16'))
 
 
 def replay(position, row):
@@ -60,7 +63,8 @@ class AtomicPV(unittest.TestCase):
                         {'LMR': 'true', 'BoootOrdering': 'true', 'ContinuationHistory': 'true'}):
             for pos, go in cases:
                 with self.subTest(position=pos, options=options):
-                    old, new = [run(engine, pos, go, options=options) for engine in (BASELINE, ENGINE)]
+                    old = run(BASELINE, pos, go, options=dict(options, Hash=BASELINE_HASH))
+                    new = run(ENGINE, pos, go, options=options)
                     self.assertEqual(list(iterations(old)), list(iterations(new)))
                     self.assertEqual(old['bestmove'], new['bestmove'])
                     lines = replay(pos, new)
@@ -71,7 +75,7 @@ class AtomicPV(unittest.TestCase):
     def test_same_tree(self):
         for pos, depth in [(START, 7), (GAME, 8)]:
             go = f'go depth {depth}'
-            old = run(BASELINE, pos, go)
+            old = run(BASELINE, pos, go, options=dict(Hash=BASELINE_HASH))
             new = run(ENGINE, pos, go, diagnostic=True)
             self.assertEqual(list(iterations(old)), list(iterations(new)))
             self.assertEqual(old['bestmove'], new['bestmove'])
