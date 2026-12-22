@@ -20,6 +20,13 @@ const
 type
   TKeys = array of Int64;
   TMoves = array of integer;
+  // Owned by AtomicUciMain. Only the active worker borrows these tables,
+  // and each parallel task gets a distinct slot until it has joined.
+  TSessionTables = record
+    Count: integer;
+    Slots: array[0..AtomicMaxSearchThreads - 1] of PAtomicMoveTable;
+  end;
+  PSessionTables = ^TSessionTables;
   TSearchWorker = class(TThread)
   private
     FBoard: TBoard;
@@ -41,6 +48,8 @@ type
     FDeeperTT: TAtomicDeeperTT;
     FBlast: TAtomicBlastConfig;
     FMoveTable: PAtomicMoveTable;
+    FSession: PSessionTables;
+    FPreparedSlots: integer;
     FQuietHistory: TAtomicQuietHistory;
     FKillerMoves: TAtomicKillerMoves;
     FCounterMoves: TAtomicCounterMoves;
@@ -62,7 +71,7 @@ type
     procedure ReportIteration(depth: integer; nodes: Int64; const res: TAtomicSearchResult);
     procedure ReportStop(nodes: Int64);
     procedure ExecuteParallel;
-    function CreateTable(bytes: QWord): PAtomicMoveTable;
+    function AcquireTable(slot, count: integer): PAtomicMoveTable;
   protected
     procedure Execute; override;
   public
@@ -184,19 +193,47 @@ end;
 
 destructor TSearchWorker.Destroy;
 begin
-  AtomicTTFree(FMoveTable);
+  if FSession = nil then AtomicTTFree(FMoveTable);
   FStarted.Free;
   inherited Destroy;
 end;
 
-function TSearchWorker.CreateTable(bytes: QWord): PAtomicMoveTable;
+procedure ReleaseTables(var session: TSessionTables);
+var i: integer;
+begin
+  for i := 0 to session.Count - 1 do AtomicTTFree(session.Slots[i]);
+  session.Count := 0;
+end;
+
+function TSearchWorker.AcquireTable(slot, count: integer): PAtomicMoveTable;
+var bytes: QWord;
 begin
   Result := nil;
+  if FSession <> nil then
+  begin
+    // Root restrictions can change the number of groups even at fixed Threads.
+    // Repartition before launching any tasks, keeping Hash a total budget.
+    if FSession^.Count <> count then
+    begin
+      ReleaseTables(FSession^);
+      FSession^.Count := count;
+    end;
+    Result := FSession^.Slots[slot];
+  end;
+  bytes := QWord(FHashMB) * 1024 * 1024 div QWord(count);
+  if Result = nil then
   try
     Result := AtomicTTCreateBytes(bytes, FUseGroupedTT, FUseReversibleTT, FDeeperTT);
   except
     on e: EOutOfMemory do
       SendLine('info string Hash allocation failed; continuing without this table');
+  end;
+  if FSession <> nil then
+  begin
+    // A time limit may interrupt allocation before all slots are visited.
+    FPreparedSlots := slot + 1;
+    FSession^.Slots[slot] := Result;
+    AtomicTTNewSearch(Result);
   end;
 end;
 
@@ -264,8 +301,28 @@ begin
 end;
 
 procedure TSearchWorker.ReportStop(nodes: Int64);
+var i, allocated: integer; bytes, hits, cuts: Int64; table: PAtomicMoveTable;
 begin
   if not FDiagnostics then Exit;
+  if (FSession <> nil) and (FMoveTable <> nil) then
+  begin
+    allocated := 0;
+    bytes := 0;
+    hits := 0;
+    cuts := 0;
+    for i := 0 to FPreparedSlots - 1 do
+    begin
+      table := FSession^.Slots[i];
+      if table = nil then Continue;
+      Inc(allocated);
+      Inc(bytes, Length(table^.Entries) * SizeOf(TAtomicMoveEntry));
+      Inc(hits, table^.ReusedEntries);
+      Inc(cuts, table^.ReusedScores);
+    end;
+    SendLine('info string tt age ' + IntToStr(FMoveTable^.Age) +
+      ' tables ' + IntToStr(allocated) + ' bytes ' + IntToStr(bytes) +
+      ' reused ' + IntToStr(hits) + ' cuts ' + IntToStr(cuts));
+  end;
   if FBlast.Measure then
     SendLine('info string blast wins ' + IntToStr(FBlast.Wins) +
       ' lmr_candidates ' + IntToStr(FBlast.LMRCandidates) +
@@ -441,11 +498,11 @@ begin
       kept := workerCount;
       if kept = 0 then kept := 1;
       if not ShouldStop then
-        FMoveTable := CreateTable(QWord(FHashMB) * 1024 * 1024 div QWord(kept));
+        FMoveTable := AcquireTable(0, kept);
       if workerCount > 0 then tables[0] := FMoveTable;
       for i := 1 to workerCount - 1 do
         if not ShouldStop then
-          tables[i] := CreateTable(QWord(FHashMB) * 1024 * 1024 div QWord(kept));
+          tables[i] := AcquireTable(i, kept);
     end;
     for depth := 1 to FDepth do
     begin
@@ -558,8 +615,8 @@ begin
       begin FStopReason := 'mate'; Break; end;
     end;
   finally
-    for i := 1 to workerCount - 1 do
-      AtomicTTFree(tables[i]);
+    if FSession = nil then
+      for i := 1 to workerCount - 1 do AtomicTTFree(tables[i]);
   end;
   except
     on e: Exception do SendLine('info string parallel search failed: ' + e.ClassName + ': ' + e.Message);
@@ -618,7 +675,7 @@ begin
     Exit;
   end;
   if FAdvanced and not ShouldStop then
-    FMoveTable := CreateTable(QWord(FHashMB) * 1024 * 1024);
+    FMoveTable := AcquireTable(0, 1);
   bestMove := 0;
   lastScore := 0;
   totalNodes := 0;
@@ -929,14 +986,24 @@ procedure AtomicUciMain;
 var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearchWorker;
     depth: integer; nodes, remaining, incTime, moveTime, timeBudget, depthValue: Int64; deadline: QWord;
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
-    useCounterMoves, diagnostics: boolean;
+    useCounterMoves, diagnostics, persistentTT: boolean;
+    session: TSessionTables;
     blastOptions: TAtomicBlastOptions; blastOption: TAtomicBlastOption;
     useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT: boolean;
     deeperTT: TAtomicDeeperTT;
     net, newNet: PAtomicNetwork; filename, error: string; i, valueIndex, captureVictimWeight, paramValue, searchThreads, hashMB: integer;
     accumulator: TAtomicAccumulator; outcome: TAtomicOutcome;
+
+  procedure InvalidateTables;
+  begin
+    StopWorker(worker);
+    ReleaseTables(session);
+  end;
+
 begin
   InitCriticalSection(OutputLock);
+  FillChar(session, SizeOf(session), 0);
+  persistentTT := false;
   words := TStringList.Create;
   worker := nil;
   advanced := true;
@@ -977,7 +1044,7 @@ begin
       if words[0] = 'quit' then Break
       else if words[0] = 'booot_datagen' then
       begin
-        StopWorker(worker);
+        InvalidateTables;
         AtomicOpenBenchCommand(line);
       end
       else if words[0] = 'uci' then
@@ -993,6 +1060,8 @@ begin
         SendLine('option name BlastWin type check default false');
         SendLine('option name BlastLMR type check default false');
         SendLine('option name BlastQ type check default false');
+        SendLine('option name PersistentTT type check default false');
+        SendLine('option name Clear Hash type button');
         SendLine('option name GroupedTT type check default false');
         SendLine('option name ReversibleTT type check default false');
         SendLine('option name DeeperTT type combo default off var off var exact var bounds var all');
@@ -1016,6 +1085,17 @@ begin
       end
       else if words[0] = 'isready' then SendLine('readyok')
       else if words[0] = 'stop' then StopWorker(worker)
+      else if (words[0] = 'setoption') and (words.Count >= 4) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'clear') and
+              (LowerCase(words[3]) = 'hash') then InvalidateTables
+      else if (words[0] = 'setoption') and (words.Count = 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'persistenttt') and
+              (LowerCase(words[3]) = 'value') and
+              ((LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false')) then
+      begin
+        InvalidateTables;
+        persistentTT := LowerCase(words[4]) = 'true';
+      end
       else if (words[0] = 'setoption') and (words.Count = 5) and
               (words[1] = 'name') and (LowerCase(words[2]) = 'searchdiagnostics') and
               (LowerCase(words[3]) = 'value') then
@@ -1026,7 +1106,7 @@ begin
                (LowerCase(words[2]) = 'blastq')) and
               ((LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false')) then
       begin
-        StopWorker(worker);
+        InvalidateTables;
         if LowerCase(words[2]) = 'blastwin' then blastOption := abWin
         else if LowerCase(words[2]) = 'blastlmr' then blastOption := abLMR
         else blastOption := abQ;
@@ -1040,7 +1120,7 @@ begin
         if (LowerCase(words[4]) = 'off') or (LowerCase(words[4]) = 'exact') or
            (LowerCase(words[4]) = 'bounds') or (LowerCase(words[4]) = 'all') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           if LowerCase(words[4]) = 'exact' then deeperTT := dtExact
           else if LowerCase(words[4]) = 'bounds' then deeperTT := dtBounds
           else if LowerCase(words[4]) = 'all' then deeperTT := dtAll
@@ -1054,7 +1134,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           if LowerCase(words[2]) = 'reversiblett' then
             useReversibleTT := LowerCase(words[4]) = 'true'
           else useGroupedTT := LowerCase(words[4]) = 'true';
@@ -1066,7 +1146,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useBoootImproving := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1076,7 +1156,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useBoootLMR := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1086,7 +1166,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useAspirationFailHighReduction := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1096,7 +1176,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useAspiration := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1106,7 +1186,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useRootCaptureHistory := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1116,7 +1196,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useCaptureHistory := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1126,7 +1206,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useCounterMoves := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1136,7 +1216,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'atomic') or (LowerCase(words[4]) = 'booot') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useBoootContinuationBonus := LowerCase(words[4]) = 'booot';
         end;
       end
@@ -1146,7 +1226,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useBoootContinuationUpdates := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1156,7 +1236,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useContinuationCapturePenalty := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1166,7 +1246,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useContinuation := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1176,7 +1256,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useBoootOrdering := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1186,7 +1266,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useKillerMoves := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1196,7 +1276,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useQuietHistory := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1206,7 +1286,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           useLMR := LowerCase(words[4]) = 'true';
         end;
       end
@@ -1217,7 +1297,7 @@ begin
         if TryStrToInt(words[4], paramValue) and (paramValue >= 1) and
            (paramValue <= AtomicMaxHashMB) then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           hashMB := paramValue;
         end;
       end
@@ -1228,7 +1308,7 @@ begin
         if TryStrToInt(words[4], paramValue) and (paramValue >= 1) and
            (paramValue <= AtomicMaxSearchThreads) then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           searchThreads := paramValue;
         end;
       end
@@ -1239,7 +1319,7 @@ begin
         if TryStrToInt(words[4], paramValue) and (paramValue >= AtomicCaptureVictimWeightMin) and
            (paramValue <= AtomicCaptureVictimWeightMax) then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           captureVictimWeight := paramValue;
         end;
       end
@@ -1249,7 +1329,7 @@ begin
       begin
         if (LowerCase(words[4]) = 'atomic') or (LowerCase(words[4]) = 'reference') then
         begin
-          StopWorker(worker);
+          InvalidateTables;
           advanced := LowerCase(words[4]) = 'atomic';
         end;
       end
@@ -1261,7 +1341,7 @@ begin
         begin
           filename := words[valueIndex + 1];
           for i := valueIndex + 2 to words.Count - 1 do filename := filename + ' ' + words[i];
-          StopWorker(worker);
+          InvalidateTables;
           New(newNet);
           if (filename = '<internal>') or (filename = 'internal') then
           begin
@@ -1285,7 +1365,7 @@ begin
       end
       else if words[0] = 'ucinewgame' then
       begin
-        StopWorker(worker);
+        InvalidateTables;
         SetBoard(StartFen, board);
         AtomicRefresh(board);
         SetLength(keys, 0);
@@ -1353,6 +1433,7 @@ begin
         worker := TSearchWorker.Create(board, keys, depth, nodes, deadline, restrictRoot, allowedMoves, net,
           advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates,
           captureVictimWeight, searchThreads, hashMB, useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT, deeperTT);
+        if advanced and persistentTT then worker.FSession := @session;
         worker.FDiagnostics := diagnostics;
         if advanced then worker.FBlast.Options := blastOptions;
         worker.FBlast.Measure := diagnostics and advanced;
@@ -1365,7 +1446,7 @@ begin
       end;
     end;
   finally
-    StopWorker(worker);
+    InvalidateTables;
     Dispose(net);
     words.Free;
     DoneCriticalSection(OutputLock);

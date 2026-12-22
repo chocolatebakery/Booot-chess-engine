@@ -27,6 +27,8 @@ type
   TAtomicMoveEntry = record
     Key: Int64;
     Move: integer;
+    // Looking up a move must not make an older score current.
+    Age, ScoreAge: byte;
     HistoryHash: QWord;
     Network: PAtomicNetwork;
     Score, Depth, Rule50: integer;
@@ -40,6 +42,8 @@ type
     Mask: SizeUInt;
     Grouped, Reversible: boolean;
     Deeper: TAtomicDeeperTT;
+    Age: byte; // zero for transient tables
+    ReusedEntries, ReusedScores: Int64;
   end;
   PAtomicMoveTable = ^TAtomicMoveTable;
   TAtomicLMRStats = record
@@ -57,6 +61,7 @@ function AtomicTTEntriesForBudget(bytes: QWord): SizeUInt;
 function AtomicTTCreateBytes(bytes: QWord; grouped: boolean = false; reversible: boolean = false;
   deeper: TAtomicDeeperTT = dtOff): PAtomicMoveTable;
 procedure AtomicTTClear(table: PAtomicMoveTable);
+procedure AtomicTTNewSearch(table: PAtomicMoveTable);
 procedure AtomicTTFree(var table: PAtomicMoveTable);
 function AtomicTTFindIndex(table: PAtomicMoveTable; key: Int64): SizeInt;
 function AtomicTTSelectIndex(table: PAtomicMoveTable; key: Int64): SizeUInt;
@@ -131,6 +136,9 @@ begin
   try
     SetLength(Result^.Entries, count);
     Result^.Mask := count - 1;
+    Result^.Age := 0;
+    Result^.ReusedEntries := 0;
+    Result^.ReusedScores := 0;
     Result^.Reversible := reversible;
     Result^.Deeper := deeper;
     Result^.Grouped := grouped and (count >= 4);
@@ -157,7 +165,14 @@ begin
     index := base + SizeUInt(i);
     if (table^.Entries[index].Key = key) and
        ((table^.Entries[index].Bound <> 0) or (table^.Entries[index].Move <> 0)) then
+    begin
+      if table^.Entries[index].Age <> table^.Age then
+      begin
+        Inc(table^.ReusedEntries);
+        table^.Entries[index].Age := table^.Age;
+      end;
       Exit(SizeInt(index));
+    end;
   end;
 end;
 
@@ -185,8 +200,22 @@ end;
 
 procedure AtomicTTClear(table: PAtomicMoveTable);
 begin
-  if (table <> nil) and (Length(table^.Entries) > 0) then
+  if table = nil then Exit;
+  table^.Age := 0;
+  table^.ReusedEntries := 0;
+  table^.ReusedScores := 0;
+  if Length(table^.Entries) > 0 then
     FillChar(table^.Entries[0], Length(table^.Entries) * SizeOf(TAtomicMoveEntry), 0);
+end;
+
+procedure AtomicTTNewSearch(table: PAtomicMoveTable);
+begin
+  if table = nil then Exit;
+  // Never confuse a score from 255 searches ago with a current one.
+  if table^.Age = High(byte) then AtomicTTClear(table);
+  Inc(table^.Age);
+  table^.ReusedEntries := 0;
+  table^.ReusedScores := 0;
 end;
 
 procedure AtomicTTFree(var table: PAtomicMoveTable);
@@ -277,6 +306,7 @@ begin
   index := AtomicTTSelectIndex(table, board.Key);
   if table^.Entries[index].Key <> board.Key then table^.Entries[index].Bound := 0;
   table^.Entries[index].Key := board.Key;
+  table^.Entries[index].Age := table^.Age;
   table^.Entries[index].Move := move;
 end;
 
@@ -337,16 +367,17 @@ begin
      (entry^.CounterMoves <> (state.CounterMoves <> nil)) or
      (entry^.CaptureHistory <> (state.CaptureHistory <> nil)) or
      (entry^.RootCaptureHistory <> state.UseRootCaptureHistory) then Exit;
-  if entry^.Depth <> depth then
+  if (entry^.Depth <> depth) or (entry^.ScoreAge <> state.MoveTable^.Age) then
   begin
     // Follow Booot's non-PV and Rule50 guards for the extra cutoffs only.
     // A PVS re-search with a full window must build its own line.
     if (entry^.Depth < depth) or (beta <> alpha + 1) or (board.Rule50 >= 90) then Exit;
-    case state.MoveTable^.Deeper of
-      dtOff: Exit;
-      dtExact: if entry^.Bound <> 1 then Exit;
-      dtBounds: if entry^.Bound = 1 then Exit;
-    end;
+    if entry^.Depth <> depth then
+      case state.MoveTable^.Deeper of
+        dtOff: Exit;
+        dtExact: if entry^.Bound <> 1 then Exit;
+        dtBounds: if entry^.Bound = 1 then Exit;
+      end;
     // At a different ply, a stored mate can fall outside our mate band.
     if (Abs(entry^.Score) >= AtomicMateScore - AtomicSearchMaxPly) and
        (Abs(entry^.Score) - ply < AtomicMateScore - AtomicSearchMaxPly) then Exit;
@@ -354,6 +385,8 @@ begin
   score := FromTableScore(entry^.Score, ply);
   Result := (entry^.Bound = 1) or ((entry^.Bound = 2) and (score >= beta)) or
     ((entry^.Bound = 3) and (score <= alpha));
+  if Result and (entry^.ScoreAge <> state.MoveTable^.Age) then
+    Inc(state.MoveTable^.ReusedScores);
 end;
 
 procedure StoreScore(const board: TBoard; depth, ply, alpha, beta, score: integer;
@@ -365,6 +398,8 @@ begin
   entry := @state.MoveTable^.Entries[index];
   if entry^.Key <> board.Key then begin entry^.Key := board.Key; entry^.Move := 0; end;
   entry^.HistoryHash := ScoreHistoryHash(state, board.Rule50);
+  entry^.Age := state.MoveTable^.Age;
+  entry^.ScoreAge := state.MoveTable^.Age;
   entry^.Network := state.Net;
   entry^.Score := ToTableScore(score, ply);
   entry^.Depth := depth;

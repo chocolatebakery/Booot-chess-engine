@@ -1,4 +1,4 @@
-"""Local paired BlastWin or ReversibleTT SPRT with v17 and Fairy adjudication checks."""
+"""Local paired BlastWin or TT SPRT with v17 and Fairy adjudication checks."""
 import argparse
 from collections import defaultdict
 import json
@@ -17,13 +17,16 @@ from atomic_pentanomial import evaluate
 from grouped_tt_sprt import DEFAULT_CUTE, FAIRY, check_log, sha
 
 BASE = ROOT / 'build/search_blast'
-NAMES = {'BlastWin': ('WinOn', 'WinOff'), 'ReversibleTT': ('TTOn', 'TTOff')}
+NAMES = {'BlastWin': ('WinOn', 'WinOff'), 'ReversibleTT': ('TTOn', 'TTOff'),
+         'PersistentTT': ('PersistOn', 'PersistOff')}
 TC = '5+0.1'
 COMMON = dict(Threads=1, Hash=16, SearchMode='atomic', LMR='true', BoootLMR='true',
               QuietHistory='true', KillerMoves='false', BlastLMR='false', BlastQ='false')
 
 
 def common(option):
+    if option == 'PersistentTT':
+        return dict(COMMON, BlastWin='false', GroupedTT='false', ReversibleTT='false', DeeperTT='off')
     return dict(COMMON, BlastWin='false', GroupedTT='false') if option == 'ReversibleTT' else COMMON
 
 
@@ -239,7 +242,11 @@ def main():
                  model=ROOT/'weather-factory/atomic_pentanomial.py')
     if option == 'ReversibleTT':
         paths['engine'] = ROOT/'build/search_tt2/release/booot_atomic.exe'
+    elif option == 'PersistentTT':
+        paths['engine'] = ROOT/'build/search_tt4/candidate/booot_atomic.exe'
     hashes = {k:sha(p) for k,p in paths.items()}
+    if option == 'PersistentTT' and hashes['engine'] != 'b103f87036468decb267820ef7f38f498b88aa09c52739c0c1eb114899c056ae':
+        raise ValueError('Expected TT-4 candidate')
     if option == 'ReversibleTT' and hashes['engine'] != '8cf3f381f9a84e705f24a97cbccc8056052e83f83e73bdc3946a33cc70c98d2f':
         raise ValueError('Expected TT-2 release')
     if hashes['book'] != 'd4bdc7ff74ec58bff06ddf6d541e62990d9daf98152c4b574e4fbf1c4305f256':
@@ -269,6 +276,14 @@ def main():
                 if not revised.exists():
                     save(revised, manifest)
                 original = json.loads(revised.read_text())
+        # Allow replay of the completed TT-2 match with its original validator
+        # hash. Never extend a run with a changed script or rewrite its manifest.
+        if (option == 'ReversibleTT' and original['sha256']['runner'] ==
+                '08b6eeabc8baf78f891cbe87c25c3d63e89887c671270ea894b6a997eb4fbaca'
+                and (out/'result.json').is_file() and all(
+                    (out/f'batch-{i:04d}.log').is_file() and (out/f'batch-{i:04d}.json').is_file()
+                    for i in range(1, 21))):
+            original['sha256']['runner'] = hashes['runner']
         if original != manifest:
             raise ValueError('Changed inputs or parameters')
     else:

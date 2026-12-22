@@ -28,8 +28,8 @@ def instrument(dest):
     s = path.read_text(encoding='utf-8-sig')
     # Copy the actual option checks and bound predicate. The real probe below
     # still decides whether to cut. Assert agreement at every measured node.
-    config = s[s.index('(entry^.Network <>'):s.index(' then Exit;\n  if entry^.Depth <> depth')]
-    bound = s[s.index('(entry^.Bound = 1) or'):s.index(';\nend;\n\nprocedure StoreScore')]
+    config = s[s.index('(entry^.Network <>'):s.index(' then Exit;\n  if (entry^.Depth <> depth)')]
+    bound = s[s.index('(entry^.Bound = 1) or'):s.index(';\n  if Result and (entry^.ScoreAge')]
     marker = 'function ProbeScore('
     s = replace(s, '\nimplementation\n', '''
 procedure TTReset;
@@ -104,6 +104,10 @@ begin
          ((Abs(entry^.Score) >= AtomicMateScore - AtomicSearchMaxPly) and
           (Abs(score) < AtomicMateScore - AtomicSearchMaxPly)) then Inc(mask, 8);
     end;
+    if (entry^.Depth = depth) and (entry^.ScoreAge <> state.MoveTable^.Age) and
+       ((beta - alpha <> 1) or (board.Rule50 >= 90) or
+        ((Abs(entry^.Score) >= AtomicMateScore - AtomicSearchMaxPly) and
+         (Abs(score) < AtomicMateScore - AtomicSearchMaxPly))) then Inc(mask, 8);
     if entry^.Depth < depth then Inc(mask, 16);
     if not ({bound}) then Inc(mask, 32);
   end;

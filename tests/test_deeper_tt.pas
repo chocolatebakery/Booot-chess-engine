@@ -122,6 +122,43 @@ begin
   AtomicTTFree(table);
 end;
 
+procedure CheckPersistence;
+var i: integer; index: SizeInt; r: TAtomicSearchResult; entry: TAtomicMoveEntry;
+begin
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  ForceMove('g1f3');
+  table := AtomicTTCreateBytes(1024 * 1024);
+  AtomicTTNewSearch(table);
+  r := Solve(2, -Infinity, Infinity);
+  index := AtomicTTFindIndex(table, childKey);
+  Require(index >= 0, 'persistent fixture');
+  AtomicTTNewSearch(table);
+  Require(AtomicTTFindIndex(table, childKey) = index, 'old move');
+  entry := table^.Entries[index];
+  Require((entry.Age = 2) and (entry.ScoreAge = 1), 'move refresh preserves score age');
+  r := Solve(2, 0, 1);
+  Require((r.Nodes = 1) and (r.Score = -entry.Score) and
+    (table^.ReusedScores = 1), 'old exact score in null window');
+  r := Solve(2, -Infinity, Infinity);
+  Require((r.Nodes > 1) and (r.PV.Count >= 2), 'old exact score in PV');
+  entry.HistoryHash := entry.HistoryHash xor 1;
+  table^.Entries[index] := entry;
+  r := Solve(2, 0, 1);
+  Require(r.Nodes > 1, 'old score with different history');
+  entry.HistoryHash := entry.HistoryHash xor 1;
+  board.Rule50 := 89;
+  entry.Rule50 := 90;
+  table^.Entries[index] := entry;
+  r := Solve(2, 0, 1);
+  Require(r.Nodes > 1, 'old score near draw');
+  for i := 3 to 256 do AtomicTTNewSearch(table);
+  Require((table^.Age = 1) and (AtomicTTFindIndex(table, childKey) < 0) and
+    (table^.ReusedEntries = 0) and (table^.ReusedScores = 0), 'generation wrap');
+  AtomicTTFree(table);
+  Writeln('Persistent TT OK, entry bytes ', SizeOf(TAtomicMoveEntry));
+end;
+
 procedure RealMate;
 var undo: TAtomicUndo; index: SizeInt; r: TAtomicSearchResult; parent: TBoard;
 begin
@@ -159,6 +196,7 @@ begin
     CheckPolicy(mode, true);
   end;
   RealMate;
+  CheckPersistence;
   Dispose(net);
   Writeln('Deeper TT policies, windows, mate distances and draws OK');
 end.
