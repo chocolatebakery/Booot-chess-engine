@@ -38,6 +38,7 @@ type
     FUseAspiration: boolean;
     FUseAspirationFailHighReduction: boolean;
     FUseBoootLMR, FUseBoootImproving, FUseGroupedTT, FUseReversibleTT: boolean;
+    FDeeperTT: TAtomicDeeperTT;
     FBlast: TAtomicBlastConfig;
     FMoveTable: PAtomicMoveTable;
     FQuietHistory: TAtomicQuietHistory;
@@ -68,7 +69,8 @@ type
     constructor Create(const board: TBoard; const keys: TKeys; depth: integer;
       nodeLimit: Int64; deadline: QWord; restrictRoot: boolean; const allowedMoves: TMoves;
       net: PAtomicNetwork; advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean;
-      captureVictimWeight, threads, hashMB: integer; useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT: boolean);
+      captureVictimWeight, threads, hashMB: integer; useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT: boolean;
+    deeperTT: TAtomicDeeperTT);
     destructor Destroy; override;
     function ShouldStop: boolean;
     function ReserveNode: boolean;
@@ -140,7 +142,8 @@ end;
 constructor TSearchWorker.Create(const board: TBoard; const keys: TKeys; depth: integer;
   nodeLimit: Int64; deadline: QWord; restrictRoot: boolean; const allowedMoves: TMoves;
   net: PAtomicNetwork; advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean;
-  captureVictimWeight, threads, hashMB: integer; useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT: boolean);
+  captureVictimWeight, threads, hashMB: integer; useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT: boolean;
+    deeperTT: TAtomicDeeperTT);
 begin
   inherited Create(true);
   FreeOnTerminate := false;
@@ -171,6 +174,7 @@ begin
   FUseBoootImproving := useBoootImproving and FUseBoootLMR;
   FUseGroupedTT := useGroupedTT and advanced;
   FUseReversibleTT := useReversibleTT and advanced;
+  FDeeperTT := deeperTT;
   FCaptureVictimWeight := captureVictimWeight;
   FThreads := threads;
   FHashMB := hashMB;
@@ -189,7 +193,7 @@ function TSearchWorker.CreateTable(bytes: QWord): PAtomicMoveTable;
 begin
   Result := nil;
   try
-    Result := AtomicTTCreateBytes(bytes, FUseGroupedTT, FUseReversibleTT);
+    Result := AtomicTTCreateBytes(bytes, FUseGroupedTT, FUseReversibleTT, FDeeperTT);
   except
     on e: EOutOfMemory do
       SendLine('info string Hash allocation failed; continuing without this table');
@@ -928,6 +932,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     useCounterMoves, diagnostics: boolean;
     blastOptions: TAtomicBlastOptions; blastOption: TAtomicBlastOption;
     useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT: boolean;
+    deeperTT: TAtomicDeeperTT;
     net, newNet: PAtomicNetwork; filename, error: string; i, valueIndex, captureVictimWeight, paramValue, searchThreads, hashMB: integer;
     accumulator: TAtomicAccumulator; outcome: TAtomicOutcome;
 begin
@@ -953,6 +958,7 @@ begin
   useBoootImproving := false;
   useGroupedTT := false;
   useReversibleTT := false;
+  deeperTT := dtOff;
   blastOptions := [];
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
@@ -989,6 +995,7 @@ begin
         SendLine('option name BlastQ type check default false');
         SendLine('option name GroupedTT type check default false');
         SendLine('option name ReversibleTT type check default false');
+        SendLine('option name DeeperTT type combo default off var off var exact var bounds var all');
         SendLine('option name SearchDiagnostics type check default false');
         SendLine('option name QuietHistory type check default true');
         SendLine('option name KillerMoves type check default false');
@@ -1025,6 +1032,20 @@ begin
         else blastOption := abQ;
         if LowerCase(words[4]) = 'true' then Include(blastOptions, blastOption)
         else Exclude(blastOptions, blastOption);
+      end
+      else if (words[0] = 'setoption') and (words.Count >= 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'deepertt') and
+              (LowerCase(words[3]) = 'value') then
+      begin
+        if (LowerCase(words[4]) = 'off') or (LowerCase(words[4]) = 'exact') or
+           (LowerCase(words[4]) = 'bounds') or (LowerCase(words[4]) = 'all') then
+        begin
+          StopWorker(worker);
+          if LowerCase(words[4]) = 'exact' then deeperTT := dtExact
+          else if LowerCase(words[4]) = 'bounds' then deeperTT := dtBounds
+          else if LowerCase(words[4]) = 'all' then deeperTT := dtAll
+          else deeperTT := dtOff;
+        end;
       end
       else if (words[0] = 'setoption') and (words.Count >= 5) and
               (words[1] = 'name') and ((LowerCase(words[2]) = 'groupedtt') or
@@ -1331,7 +1352,7 @@ begin
         FindRootMoves(words, board, restrictRoot, allowedMoves);
         worker := TSearchWorker.Create(board, keys, depth, nodes, deadline, restrictRoot, allowedMoves, net,
           advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates,
-          captureVictimWeight, searchThreads, hashMB, useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT);
+          captureVictimWeight, searchThreads, hashMB, useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT, deeperTT);
         worker.FDiagnostics := diagnostics;
         if advanced then worker.FBlast.Options := blastOptions;
         worker.FBlast.Measure := diagnostics and advanced;

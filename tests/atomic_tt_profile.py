@@ -10,7 +10,7 @@ from atomic_search_cost import EXE, NET, SRC, build, iterations, positions, repl
 
 REASONS = ('history', 'rule50', 'config', 'deeper', 'shallower', 'bound', 'move_only')
 FIELDS = ('hits', 'exact', 'lower', 'upper', 'move', 'searched', 'first', 'cut', 'first_cut',
-          'same_suffix', 'empty_suffix')
+          'same_suffix', 'empty_suffix', 'deep_exact', 'deep_lower', 'deep_upper', 'deep_mate')
 
 
 def instrument(dest):
@@ -28,7 +28,7 @@ def instrument(dest):
     s = path.read_text(encoding='utf-8-sig')
     # Copy the actual option checks and bound predicate. The real probe below
     # still decides whether to cut. Assert agreement at every measured node.
-    config = s[s.index('(entry^.Network <>'):s.index(' or\n     (entry^.Depth <> depth)')]
+    config = s[s.index('(entry^.Network <>'):s.index(' then Exit;\n  if entry^.Depth <> depth')]
     bound = s[s.index('(entry^.Bound = 1) or'):s.index(';\nend;\n\nprocedure StoreScore')]
     marker = 'function ProbeScore('
     s = replace(s, '\nimplementation\n', '''
@@ -37,7 +37,7 @@ function TTReport: string;
 implementation
 ''')
     s = replace(s, marker, f'''
-type TTTCounts = array[0..10] of Int64;
+type TTTCounts = array[0..14] of Int64;
 var TTCounts: array[0..127] of TTTCounts;
     TTProbes, TTMisses: Int64;
     Suffix: array of QWord;
@@ -95,9 +95,16 @@ begin
     if entry^.HistoryHash <> ScoreHistoryHash(state, board.Rule50) then Inc(mask, 1);
     if entry^.Rule50 <> board.Rule50 then Inc(mask, 2);
     if {config} then Inc(mask, 4);
-    if entry^.Depth > depth then Inc(mask, 8);
-    if entry^.Depth < depth then Inc(mask, 16);
     score := FromTableScore(entry^.Score, ply);
+    if entry^.Depth > depth then
+    begin
+      if (beta - alpha <> 1) or (board.Rule50 >= 90) or
+         ((entry^.Bound = 1) and not (state.MoveTable^.Deeper in [dtExact, dtAll])) or
+         ((entry^.Bound <> 1) and not (state.MoveTable^.Deeper in [dtBounds, dtAll])) or
+         ((Abs(entry^.Score) >= AtomicMateScore - AtomicSearchMaxPly) and
+          (Abs(score) < AtomicMateScore - AtomicSearchMaxPly)) then Inc(mask, 8);
+    end;
+    if entry^.Depth < depth then Inc(mask, 16);
     if not ({bound}) then Inc(mask, 32);
   end;
   Inc(TTCounts[mask, 0]);
@@ -106,7 +113,15 @@ begin
     Inc(TTCounts[mask, 9]);
     if board.Rule50 = 0 then Inc(TTCounts[mask, 10]);
   end;
-  if mask = 0 then Inc(TTCounts[mask, entry^.Bound])
+  if mask = 0 then
+  begin
+    Inc(TTCounts[mask, entry^.Bound]);
+    if entry^.Depth > depth then
+    begin
+      Inc(TTCounts[mask, 10 + entry^.Bound]);
+      if Abs(score) >= AtomicMateScore - AtomicSearchMaxPly then Inc(TTCounts[mask, 14]);
+    end;
+  end
   else if entry^.Move <> 0 then
   begin
     storedMove := entry^.Move;
@@ -171,9 +186,10 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--depth', type=int, default=6)
     parser.add_argument('--reversible', action='store_true')
+    parser.add_argument('--deeper', choices=('off', 'exact', 'bounds', 'all'), default='off')
     parser.add_argument('--no-lmr', action='store_true')
     args = parser.parse_args()
-    options = dict(ReversibleTT=str(args.reversible).lower())
+    options = dict(ReversibleTT=str(args.reversible).lower(), DeeperTT=args.deeper)
     if args.no_lmr:
         options['LMR'] = 'false'
     out = args.out.resolve()
@@ -190,6 +206,8 @@ def main():
             row = run(engine, pos, f'go depth {args.depth}', options=options)
             if 'option name ReversibleTT type check default false' not in row['log']:
                 raise ValueError('Expected ReversibleTT support')
+            if 'option name DeeperTT type combo default off var off var exact var bounds var all' not in row['log']:
+                raise ValueError('Expected DeeperTT support')
             it = list(iterations(row))
             if not it or it[-1][0] != args.depth:
                 raise ValueError(f'{name} did not finish')

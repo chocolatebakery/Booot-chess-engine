@@ -1,0 +1,164 @@
+program test_deeper_tt;
+{$IFDEF FPC}{$MODE Delphi}{$ENDIF}
+
+uses SysUtils, uBoard, uAtomicBoard, uAtomicOutcome, uAtomicNNUE,
+  uAtomicSearch, uAtomicSearchAdvanced;
+
+const Initial = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+      Infinity = AtomicMateScore + 1;
+var board: TBoard; net: PAtomicNetwork; table: PAtomicMoveTable;
+    rootMove: integer; childKey: Int64; error: string;
+    pv: TAtomicPVTable;
+
+procedure Require(ok: boolean; const reason: string);
+begin
+  if not ok then raise Exception.Create(reason);
+end;
+
+procedure ForceMove(const name: string);
+var child: TBoard; moves: TMoveList; i, n: integer; undo: TAtomicUndo;
+begin
+  n := AtomicLegalMoves(board, moves);
+  for i := 0 to n - 1 do
+    if StringMove(moves[i].move) = name then
+    begin
+      rootMove := moves[i].move;
+      child := board;
+      AtomicMakeMove(rootMove, child, undo);
+      childKey := child.Key;
+      Exit;
+    end;
+  raise Exception.Create('illegal root move ' + name);
+end;
+
+function Solve(depth, alpha, beta: integer): TAtomicSearchResult;
+var saved: TBoard;
+begin
+  saved := board;
+  Result := AtomicAdvancedSearch(board, depth, 0, [], nil, nil, net, nil, nil,
+    true, [rootMove], false, true, table, 0, alpha, false, nil, false, nil,
+    false, nil, false, nil, false, false, false, nil, nil, false, beta, false, false, @pv);
+  Require(Result.Complete and (Result.Move = rootMove), 'root restriction');
+  Require(CompareMem(@saved, @board, SizeOf(board)), 'undo');
+end;
+
+procedure CheckPolicy(mode: TAtomicDeeperTT; grouped: boolean);
+var index: SizeInt; original, entry: TAtomicMoveEntry; r: TAtomicSearchResult;
+    exact, bounds: boolean;
+
+  // The forced root window [0,1] probes the child at [-1,0].
+  // A cut returns after one node. Otherwise at least one reply is searched.
+  procedure Check(const name: string; hit: boolean; expected: integer = 0);
+  begin
+    table^.Entries[index] := entry;
+    r := Solve(2, 0, 1);
+    Require((r.Nodes = 1) = hit, name + ' cutoff');
+    if hit then Require(r.Score = expected, name + ' score');
+  end;
+
+begin
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  ForceMove('g1f3');
+  table := AtomicTTCreateBytes(1024 * 1024, grouped, false, mode);
+  r := Solve(3, -Infinity, Infinity);
+  index := AtomicTTFindIndex(table, childKey);
+  Require(index >= 0, 'missing TT fixture');
+  original := table^.Entries[index];
+  Require((original.Depth = 2) and (original.Bound = 1), 'exact fixture');
+  exact := mode in [dtExact, dtAll];
+  bounds := mode in [dtBounds, dtAll];
+  entry := original;
+  Check('real deeper score', exact, -original.Score);
+  entry.Score := 1234;
+  entry.Depth := 1;
+  Check('same depth', true, -1234);
+  entry.Depth := 0;
+  Check('shallower', false);
+  entry.Depth := 2;
+  entry.Bound := 2;
+  entry.Score := 0;
+  Check('lower at beta', bounds, 0);
+  entry.Score := -1;
+  Check('lower below beta', false);
+  entry.Bound := 3;
+  Check('upper at alpha', bounds, 1);
+  entry.Score := 0;
+  Check('upper above alpha', false);
+  entry.Bound := 0;
+  Check('move only', false);
+  entry := original;
+  entry.Score := AtomicMateScore - 3;
+  Check('winning mate', exact, -AtomicMateScore + 4);
+  entry.Score := -AtomicMateScore + 2;
+  Check('losing mate', exact, AtomicMateScore - 3);
+  entry.Score := AtomicMateScore - AtomicSearchMaxPly;
+  Check('mate outside representable range', false);
+  entry := original;
+  entry.HistoryHash := entry.HistoryHash xor 1;
+  Check('history mismatch', false);
+  entry := original;
+  entry.LMR := true;
+  Check('search configuration', false);
+  entry := original;
+  entry.Network := nil;
+  Check('network', false);
+  entry := original;
+  entry.Rule50 := 89;
+  Check('clock mismatch', false);
+  board.Rule50 := 88;
+  Check('before Rule50 guard', exact, -entry.Score);
+  board.Rule50 := 89;
+  entry.Rule50 := 90;
+  Check('Rule50 guard', false);
+  board.Rule50 := 99;
+  entry.Rule50 := 100;
+  entry.Score := 1234;
+  Check('terminal draw first', true, 0);
+  board.Rule50 := 0;
+  table^.Entries[index] := original;
+  r := Solve(2, -Infinity, Infinity);
+  Require((r.Nodes > 1) and (r.PV.Count >= 2), 'full window must build PV');
+  AtomicTTFree(table);
+end;
+
+procedure RealMate;
+var undo: TAtomicUndo; index: SizeInt; r: TAtomicSearchResult; parent: TBoard;
+begin
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  Require(AtomicTryUciMove('g1f3', board, undo) and AtomicTryUciMove('a7a6', board, undo), 'mate setup');
+  parent := board;
+  Require(AtomicTryUciMove('f3g5', board, undo), 'mate threat');
+  ForceMove('a6a5');
+  table := AtomicTTCreateBytes(1024 * 1024, false, true, dtAll);
+  r := Solve(3, -Infinity, Infinity);
+  Require((r.Score = -AtomicMateScore + 2) and (r.PV.Count = 2) and
+    (StringMove(r.PV.Moves[1]) = 'g5f7'), 'winning explosion');
+  index := AtomicTTFindIndex(table, childKey);
+  Require((index >= 0) and (table^.Entries[index].Score = AtomicMateScore - 1),
+    'stored mate relative to child');
+  r := Solve(2, 0, 1);
+  Require((r.Nodes = 1) and (r.Score = -AtomicMateScore + 2), 'cached mate distance');
+  // A second search reaches the stored child at ply 2 instead of ply 1.
+  // The earlier root move a6a5 leads the ordering and resets Rule50.
+  board := parent;
+  ForceMove('f3g5');
+  r := Solve(3, AtomicMateScore - 3, AtomicMateScore - 2);
+  Require((r.Nodes = 2) and (r.Score = AtomicMateScore - 3), 'mate re-based at ply 2');
+  AtomicTTFree(table);
+end;
+
+var mode: TAtomicDeeperTT;
+begin
+  New(net);
+  if not AtomicNNLoad(ParamStr(1), net^, error) then raise Exception.Create(error);
+  for mode := dtOff to dtAll do
+  begin
+    CheckPolicy(mode, false);
+    CheckPolicy(mode, true);
+  end;
+  RealMate;
+  Dispose(net);
+  Writeln('Deeper TT policies, windows, mate distances and draws OK');
+end.

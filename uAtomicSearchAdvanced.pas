@@ -34,10 +34,12 @@ type
     Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty, BoootContinuationUpdates, CounterMoves, CaptureHistory, RootCaptureHistory, BoootLMR, BoootImproving: boolean;
     BlastOptions: TAtomicBlastOptions;
   end;
+  TAtomicDeeperTT = (dtOff, dtExact, dtBounds, dtAll);
   TAtomicMoveTable = record
     Entries: array of TAtomicMoveEntry;
     Mask: SizeUInt;
     Grouped, Reversible: boolean;
+    Deeper: TAtomicDeeperTT;
   end;
   PAtomicMoveTable = ^TAtomicMoveTable;
   TAtomicLMRStats = record
@@ -52,7 +54,8 @@ type
   PAtomicCounterMoves = ^TAtomicCounterMoves;
 
 function AtomicTTEntriesForBudget(bytes: QWord): SizeUInt;
-function AtomicTTCreateBytes(bytes: QWord; grouped: boolean = false; reversible: boolean = false): PAtomicMoveTable;
+function AtomicTTCreateBytes(bytes: QWord; grouped: boolean = false; reversible: boolean = false;
+  deeper: TAtomicDeeperTT = dtOff): PAtomicMoveTable;
 procedure AtomicTTClear(table: PAtomicMoveTable);
 procedure AtomicTTFree(var table: PAtomicMoveTable);
 function AtomicTTFindIndex(table: PAtomicMoveTable; key: Int64): SizeInt;
@@ -117,7 +120,8 @@ begin
     Result := Result * 2;
 end;
 
-function AtomicTTCreateBytes(bytes: QWord; grouped, reversible: boolean): PAtomicMoveTable;
+function AtomicTTCreateBytes(bytes: QWord; grouped, reversible: boolean;
+  deeper: TAtomicDeeperTT): PAtomicMoveTable;
 var count: SizeUInt;
 begin
   Result := nil;
@@ -128,6 +132,7 @@ begin
     SetLength(Result^.Entries, count);
     Result^.Mask := count - 1;
     Result^.Reversible := reversible;
+    Result^.Deeper := deeper;
     Result^.Grouped := grouped and (count >= 4);
   except
     Dispose(Result);
@@ -331,8 +336,21 @@ begin
      (entry^.BoootContinuationUpdates <> state.UseBoootContinuationUpdates) or
      (entry^.CounterMoves <> (state.CounterMoves <> nil)) or
      (entry^.CaptureHistory <> (state.CaptureHistory <> nil)) or
-     (entry^.RootCaptureHistory <> state.UseRootCaptureHistory) or
-     (entry^.Depth <> depth) then Exit;
+     (entry^.RootCaptureHistory <> state.UseRootCaptureHistory) then Exit;
+  if entry^.Depth <> depth then
+  begin
+    // Follow Booot's non-PV and Rule50 guards for the extra cutoffs only.
+    // A PVS re-search with a full window must build its own line.
+    if (entry^.Depth < depth) or (beta <> alpha + 1) or (board.Rule50 >= 90) then Exit;
+    case state.MoveTable^.Deeper of
+      dtOff: Exit;
+      dtExact: if entry^.Bound <> 1 then Exit;
+      dtBounds: if entry^.Bound = 1 then Exit;
+    end;
+    // At a different ply, a stored mate can fall outside our mate band.
+    if (Abs(entry^.Score) >= AtomicMateScore - AtomicSearchMaxPly) and
+       (Abs(entry^.Score) - ply < AtomicMateScore - AtomicSearchMaxPly) then Exit;
+  end;
   score := FromTableScore(entry^.Score, ply);
   Result := (entry^.Bound = 1) or ((entry^.Bound = 2) and (score >= beta)) or
     ((entry^.Bound = 3) and (score <= alpha));
