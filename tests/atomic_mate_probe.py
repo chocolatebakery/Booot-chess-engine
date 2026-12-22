@@ -52,7 +52,7 @@ def lmp_counters(row):
     return mode_counters(row, 'lmp')
 
 
-MODES = {'NullMovePruning': 'nmp', 'LateMovePruning': 'lmp'}
+MODES = {'NullMovePruning': 'nmp', 'LateMovePruning': 'lmp', 'FutilityPruning': 'fp'}
 
 
 def sample(session, cases, go, enabled, diagnostics, option='MateDistancePruning'):
@@ -122,9 +122,9 @@ def main():
                             raise AssertionError((name, off['trace'], on['trace']))
                 if i < 0:
                     for k, rows in pair.items():
-                        if args.option == 'LateMovePruning':
+                        if args.option in ('LateMovePruning', 'FutilityPruning'):
                             if k == 'on':
-                                print(label, k, 'skipped', sum(r['lmp']['candidates'] for r in rows.values()),
+                                print(label, k, 'skipped', sum(r[MODES[args.option]]['candidates'] for r in rows.values()),
                                       flush=True)
                             continue
                         if args.option == 'NullMovePruning':

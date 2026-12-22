@@ -194,10 +194,13 @@ def main():
     parser.add_argument('--deeper', choices=('off', 'exact', 'bounds', 'all'), default='off')
     parser.add_argument('--no-lmr', action='store_true')
     parser.add_argument('--lmp', action='store_true')
+    parser.add_argument('--fp', action='store_true')
     args = parser.parse_args()
     options = dict(ReversibleTT=str(args.reversible).lower(), DeeperTT=args.deeper)
     if args.lmp:
         options['LateMovePruning'] = 'on'
+    if args.fp:
+        options['FutilityPruning'] = 'on'
     if args.no_lmr:
         options['LMR'] = 'false'
     out = args.out.resolve()
@@ -212,6 +215,8 @@ def main():
         results = []
         for engine in (args.release, profile):
             row = run(engine, pos, f'go depth {args.depth}', options=options)
+            if args.fp and 'option name FutilityPruning type combo default off var off var audit var on' not in row['log']:
+                raise ValueError('Expected FutilityPruning support')
             if args.lmp and 'option name LateMovePruning type combo default off var off var audit var on' not in row['log']:
                 raise ValueError('Expected LateMovePruning support')
             if 'option name ReversibleTT type check default false' not in row['log']:
