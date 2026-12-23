@@ -53,7 +53,7 @@ def lmp_counters(row):
 
 
 MODES = {'NullMovePruning': 'nmp', 'LateMovePruning': 'lmp', 'FutilityPruning': 'fp',
-         'DeltaPruning': 'delta'}
+         'DeltaPruning': 'delta', 'BoootIIR': 'iir'}
 
 
 def sample(session, cases, go, enabled, diagnostics, option='MateDistancePruning'):
@@ -96,6 +96,7 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--option', choices=['MateDistancePruning', 'ReverseFutility', *MODES],
                         default='MateDistancePruning')
+    parser.add_argument('--general-depth', type=int, default=6)
     args = parser.parse_args()
     args.out.mkdir(parents=True)
     session = Session(args.engine)
@@ -105,9 +106,10 @@ def main():
         session.send('setoption name Threads value 1')
         session.send('setoption name PersistentTT value false')
         manifest = dict(engine=sha(args.engine), network=sha(NET), mates=sha(FIXTURES),
-                        general=dict(positions()), pairs=6, option=args.option)
+                        general=dict(positions()), general_depth=args.general_depth,
+                        pairs=6, option=args.option)
         (args.out/'manifest.json').write_text(json.dumps(manifest, indent=2))
-        for label, cases, go in [('general', list(positions()), 'go depth 6'),
+        for label, cases, go in [('general', list(positions()), f'go depth {args.general_depth}'),
                                  ('mates', list(mates()), 'go depth 5'),
                                  ('nodes', list(positions()), 'go nodes 30000'),
                                  ('time', list(positions()), 'go movetime 50')]:
@@ -127,6 +129,11 @@ def main():
                             if k == 'on':
                                 print(label, k, 'skipped', sum(r[MODES[args.option]]['candidates'] for r in rows.values()),
                                       flush=True)
+                            continue
+                        if args.option == 'BoootIIR':
+                            if k == 'on':
+                                print(label, k, {f: sum(r['iir'][f] for r in rows.values())
+                                      for f in ('pv', 'cut', 'protected', 'reduced')}, flush=True)
                             continue
                         if args.option == 'NullMovePruning':
                             if k == 'on':

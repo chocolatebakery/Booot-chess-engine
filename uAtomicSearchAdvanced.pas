@@ -62,6 +62,11 @@ type
     end;
   end;
   PAtomicMovePruning = ^TAtomicMovePruning;
+  TAtomicIIR = record
+    Mode: TAtomicMovePruningMode;
+    PVNodes, CutNodes, ProtectedNodes, Reduced: Int64;
+  end;
+  PAtomicIIR = ^TAtomicIIR;
   TAtomicQuietPruningMode = TAtomicMovePruningMode;
   TAtomicQuietPruning = TAtomicMovePruning;
   PAtomicQuietPruning = PAtomicMovePruning;
@@ -79,7 +84,7 @@ type
     // Search depth is at most 64. Rule50 >= 100 is terminal before probing.
     Depth, Rule50: byte;
     Bound: 0..3; // 0 empty, 1 exact, 2 lower, 3 upper
-    NullMove, LateMove, Futility, Delta: boolean;
+    NullMove, LateMove, Futility, Delta, IIR: boolean;
     Quiescence, LMR, QuietHistory, KillerMoves, BoootOrdering, ContinuationHistory, BoootContinuationBonus, ContinuationCapturePenalty, BoootContinuationUpdates, CounterMoves, CaptureHistory, RootCaptureHistory, BoootLMR, BoootImproving, MatePruning, ReverseFutility: boolean;
     BlastOptions: TAtomicBlastOptions;
   end;
@@ -150,7 +155,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   pv: PAtomicPVTable = nil; blast: PAtomicBlastConfig = nil;
   matePruning: PAtomicMatePruning = nil; rfp: PAtomicRFP = nil;
   nmp: PAtomicNMP = nil; lmp: PAtomicLMP = nil; fp: PAtomicMovePruning = nil;
-  delta: PAtomicMovePruning = nil; onRootResearch: TAtomicRootResearch = nil): TAtomicSearchResult;
+  delta: PAtomicMovePruning = nil; onRootResearch: TAtomicRootResearch = nil;
+  iir: PAtomicIIR = nil): TAtomicSearchResult;
 
 implementation
 
@@ -303,6 +309,8 @@ type
   TAdvancedState = record
     Probe: PAdvancedState;
     NMP: PAtomicNMP;
+    IIR: PAtomicIIR;
+    UseIIR: boolean;
     LMP, FP, Delta: PAtomicMovePruning;
     UseLMP, UseFP, UseDelta, QuietPruning: boolean;
     UseNMP, NullTerminal, TrackPath: boolean;
@@ -428,6 +436,7 @@ begin
      (entry^.LateMove <> state.UseLMP) or
      (entry^.Futility <> state.UseFP) or
      (entry^.Delta <> state.UseDelta) or
+     (entry^.IIR <> state.UseIIR) or
      (entry^.BlastOptions <> state.BlastOptions) or
      (entry^.QuietHistory <> state.UseQuietHistory) or
      (entry^.KillerMoves <> state.UseKillerMoves) or
@@ -485,6 +494,7 @@ begin
   entry^.LateMove := state.UseLMP;
   entry^.Futility := state.UseFP;
   entry^.Delta := state.UseDelta;
+  entry^.IIR := state.UseIIR;
   entry^.BlastOptions := state.BlastOptions;
   entry^.QuietHistory := state.UseQuietHistory;
   entry^.KillerMoves := state.UseKillerMoves;
@@ -721,7 +731,7 @@ begin
 end;
 
 function Search(var board: TBoard; depth, ply, alpha, beta: integer;
-  var state: TAdvancedState): integer; forward;
+  var state: TAdvancedState; cut: boolean): integer; forward;
 
 // Deferred quiets can be illegal. Require two actual choices before
 // assuming that the side to move can afford to lose a tempo.
@@ -751,6 +761,33 @@ begin
     end;
   end;
   Result := legal >= 2;
+end;
+
+// Booot uSearch: reduce the whole node by two plies when no TT move
+// guides the search. In Atomic keep every capture (even a sacrifice),
+// promotion, forced reply and immediate explosion threat at full depth.
+procedure InternalReduction(var board: TBoard; const moves: TMoveList;
+  count, alpha, beta: integer; inCheck, cut: boolean; var depth: integer;
+  var stats: TAtomicIIR);
+var pv: boolean; i: integer;
+begin
+  pv := beta > alpha + 1;
+  if not pv and (not cut or (depth < 7)) then Exit;
+  if pv then Inc(stats.PVNodes) else Inc(stats.CutNodes);
+  Inc(stats.ProtectedNodes);
+  // An open end of a full window is not a mate bound.
+  if inCheck or (board.EnPassSq <> NonSq) or
+     ((Abs(alpha) <= AtomicMateScore) and (Abs(alpha) >= AtomicMateScore - AtomicSearchMaxPly)) or
+     ((Abs(beta) <= AtomicMateScore) and (Abs(beta) >= AtomicMateScore - AtomicSearchMaxPly)) then Exit;
+  for i := 0 to count - 1 do
+    if (moves[i].move and CapPromoFlag) <> 0 then Exit;
+  if not NullMoveSafe(board, moves, count) then Exit;
+  Dec(stats.ProtectedNodes);
+  if stats.Mode = lmOn then
+  begin
+    Dec(depth, 2);
+    Inc(stats.Reduced);
+  end;
 end;
 
 // Only the fields consumed by Booot's UnMakeNullMove are needed here.
@@ -797,7 +834,7 @@ begin
   probe^.Accumulators[ply + 1] := state.Accumulators[ply];
   AtomicMakeNull(board, undo);
   try
-    score := -Search(board, reduced, ply + 1, -beta, -alpha, probe^);
+    score := -Search(board, reduced, ply + 1, -beta, -alpha, probe^, false);
   finally
     UnMakeNullMove(board, undo);
   end;
@@ -818,7 +855,7 @@ begin
     System.Move(state.History[0], probe^.History[0], state.HistoryLength * SizeOf(Int64));
     probe^.Accumulators[ply] := state.Accumulators[ply];
     if reduced < 1 then reduced := 1;
-    checkScore := Search(board, reduced, ply, alpha, beta, probe^);
+    checkScore := Search(board, reduced, ply, alpha, beta, probe^, false);
     Inc(stats^.ProbeNodes, probe^.Nodes - state.Nodes);
     state.Nodes := probe^.Nodes;
     state.Aborted := probe^.Aborted;
@@ -969,7 +1006,7 @@ begin
 end;
 
 function Search(var board: TBoard; depth, ply, alpha, beta: integer;
-  var state: TAdvancedState): integer;
+  var state: TAdvancedState; cut: boolean): integer;
 var outcome: TAtomicOutcome; moves, oldQuiet, oldCaptures: TMoveList;
     count, i, j, move, value, searched, bestMove, originalAlpha, bonus,
     alphaMove, quietCount, captureCount, counterMove, reduction: integer;
@@ -1078,11 +1115,6 @@ begin
       if state.UseRFP then Exit(state.StaticEvaluations[ply]);
     end;
   end;
-  // At depth one the tactical guard already generates the replies
-  // needed by qsearch. Keep those moves and their exact stand-pat test.
-  if state.QuietPruning and (depth >= 2) and not inCheck then
-    QuietPruningLimits(board, moves, count, depth, ply, alpha, beta, state,
-      lmpLimit, fpGap, quietImproving);
   nullCut := false;
   if (state.Probe <> nil) and (depth >= 3) and not inCheck then
   begin
@@ -1090,6 +1122,15 @@ begin
     if state.Aborted then Exit(0);
     if nullCut and state.UseNMP then Exit(nullScore);
   end;
+  // Earlier TT and null probes use the requested depth. Move pruning,
+  // LMR, history updates and StoreScore use the depth actually searched.
+  if (state.IIR <> nil) and (depth >= 3) and (hashMove = 0) then
+    InternalReduction(board, moves, count, alpha, beta, inCheck, cut, depth, state.IIR^);
+  // At depth one the tactical guard already generates the replies
+  // needed by qsearch. Keep those moves and their exact stand-pat test.
+  if state.QuietPruning and (depth >= 2) and not inCheck then
+    QuietPruningLimits(board, moves, count, depth, ply, alpha, beta, state,
+      lmpLimit, fpGap, quietImproving);
   counterMove := 0;
   if (state.CounterMoves <> nil) and (ply > 0) and not inCheck and not quiescence then
     counterMove := AtomicCounterMove(state.CounterMoves^, state.Contexts[ply - 1]);
@@ -1255,18 +1296,22 @@ begin
           Inc(state.LMRStats^.TotalReduction, reduction);
           if reduction > state.LMRStats^.MaxReduction then state.LMRStats^.MaxReduction := reduction;
         end;
-        value := -Search(board, depth - 1 - reduction, ply + 1, -alpha - 1, -alpha, state);
+        value := -Search(board, depth - 1 - reduction, ply + 1, -alpha - 1, -alpha, state, true);
         if not state.Aborted and (value > alpha) then
         begin
           if state.LMRStats <> nil then Inc(state.LMRStats^.Researched);
-          value := -Search(board, depth - 1, ply + 1, -alpha - 1, -alpha, state);
+          value := -Search(board, depth - 1, ply + 1, -alpha - 1, -alpha, state, not cut);
         end;
       end
-      else value := -Search(board, depth - 1, ply + 1, -alpha - 1, -alpha, state);
+      else value := -Search(board, depth - 1, ply + 1, -alpha - 1, -alpha, state, not cut);
       if not state.Aborted and (value > alpha) and (value < beta) then
-        value := -Search(board, depth - 1, ply + 1, -beta, -alpha, state);
+        value := -Search(board, depth - 1, ply + 1, -beta, -alpha, state, false);
     end
-    else value := -Search(board, depth - 1, ply + 1, -beta, -alpha, state);
+    else
+      // As in Booot, a first PV child starts a new PV. At a scout
+      // node the expected cut alternates on a full-depth descent.
+      value := -Search(board, depth - 1, ply + 1, -beta, -alpha, state,
+        (beta = alpha + 1) and not cut);
     AtomicUnmakeMove(board, undo);
     if state.Aborted then Break;
     Inc(searched);
@@ -1380,7 +1425,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   useRootCaptureHistory: boolean; rootBeta: integer; useBoootLMR, useBoootImproving: boolean;
   pv: PAtomicPVTable; blast: PAtomicBlastConfig;
   matePruning: PAtomicMatePruning; rfp: PAtomicRFP; nmp: PAtomicNMP; lmp: PAtomicLMP;
-  fp, delta: PAtomicMovePruning; onRootResearch: TAtomicRootResearch): TAtomicSearchResult;
+  fp, delta: PAtomicMovePruning; onRootResearch: TAtomicRootResearch;
+  iir: PAtomicIIR): TAtomicSearchResult;
 var scratch: array of TAdvancedState;
     state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
@@ -1451,6 +1497,12 @@ begin
   begin
     state.Delta := delta;
     state.UseDelta := delta^.Mode = lmOn;
+  end;
+  if (iir <> nil) and (iir^.Mode <> lmOff) and (moveTable <> nil) and
+     (net <> nil) and usePVS and useQuiescence then
+  begin
+    state.IIR := iir;
+    state.UseIIR := iir^.Mode = lmOn;
   end;
   state.QuietPruning := (state.LMP <> nil) or (state.FP <> nil);
   state.TrackPath := (state.Delta <> nil) or (state.RFPStats <> nil) or ((state.NMP <> nil) and (state.NMP^.Mode = nmAudit))
@@ -1581,15 +1633,15 @@ begin
       AtomicNNUpdateDeltas(net^, undo, state.Accumulators[0], state.Accumulators[1]);
     if usePVS and (searched > 0) then
     begin
-      value := -Search(board, depth - 1, 1, -alpha - 1, -alpha, state);
+      value := -Search(board, depth - 1, 1, -alpha - 1, -alpha, state, true);
       if not state.Aborted and (value > alpha) and (value < rootBeta) then
       begin
         // Booot RootSearch grants time to verify a new contender.
         if Assigned(onRootResearch) then onRootResearch();
-        value := -Search(board, depth - 1, 1, -rootBeta, -alpha, state);
+        value := -Search(board, depth - 1, 1, -rootBeta, -alpha, state, false);
       end;
     end
-    else value := -Search(board, depth - 1, 1, -rootBeta, -alpha, state);
+    else value := -Search(board, depth - 1, 1, -rootBeta, -alpha, state, false);
     AtomicUnmakeMove(board, undo);
     if state.Aborted then Break;
     Inc(searched);

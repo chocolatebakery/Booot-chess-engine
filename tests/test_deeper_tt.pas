@@ -703,6 +703,94 @@ begin
   Writeln('Delta pruning OK');
 end;
 
+procedure CheckIIR;
+var stats: TAtomicIIR; r, baseline: TAtomicSearchResult; index: SizeInt;
+    undo: TAtomicUndo;
+
+  function Run(mode: TAtomicMovePruningMode; depth: integer = 4;
+    alpha: integer = -Infinity; beta: integer = Infinity; limit: integer = 0): TAtomicSearchResult;
+  var saved: TBoard;
+  begin
+    saved := board;
+    FillChar(stats, SizeOf(stats), 0);
+    stats.Mode := mode;
+    Result := AtomicAdvancedSearch(board, depth, limit, [], nil, nil, net, nil, nil,
+      true, [rootMove], true, true, table, 0, alpha, false, nil, false, nil,
+      false, nil, false, nil, false, false, false, nil, nil, false, beta, false, false,
+      @pv, nil, nil, nil, nil, nil, nil, nil, nil, @stats);
+    Require(CompareMem(@saved, @board, SizeOf(board)), 'IIR board restoration');
+    if limit = 0 then Require(Result.Complete and (Result.Move = rootMove), 'IIR root')
+    else Require(not Result.Complete and (Result.Nodes = limit), 'IIR node limit');
+  end;
+
+  procedure Guard(const fen, uci: string);
+  begin
+    SetBoard(fen, board);
+    AtomicRefresh(board);
+    ForceMove(uci);
+    AtomicTTClear(table);
+    r := Run(lmOn, 4, -Infinity, Infinity, 1);
+    Require((stats.PVNodes = 1) and (stats.ProtectedNodes = 1)
+      and (stats.Reduced = 0), 'IIR guard ' + uci + ' ' + fen);
+  end;
+
+begin
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  ForceMove('g1f3');
+  table := AtomicTTCreateBytes(1024 * 1024);
+  baseline := Run(lmOff);
+  AtomicTTClear(table);
+  r := Run(lmAudit);
+  Require((r.Nodes = baseline.Nodes) and (r.Score = baseline.Score) and
+    (stats.PVNodes = 1) and (stats.ProtectedNodes = 0) and (stats.Reduced = 0),
+    'IIR audit changed the tree');
+  // The score is incompatible with IIR, but its move still guides the search.
+  r := Run(lmOn);
+  Require((r.Nodes > 1) and (stats.PVNodes = 0) and (stats.Reduced = 0), 'IIR TT move');
+  AtomicTTClear(table);
+  r := Run(lmOn);
+  index := AtomicTTFindIndex(table, childKey);
+  Require((stats.Reduced = 1) and (r.Nodes < baseline.Nodes) and (index >= 0)
+    and (table^.Entries[index].Depth = 1) and table^.Entries[index].IIR, 'IIR actual depth');
+  table^.Entries[index].Bound := 1;
+  table^.Entries[index].Score := 12345;
+  r := Run(lmOff, 2);
+  Require((r.Nodes > 1) and (r.Score <> -12345), 'IIR TT score isolation');
+  AtomicTTClear(table);
+  r := Run(lmOn, 3);
+  Require(stats.PVNodes = 0, 'IIR PV below depth three');
+  AtomicTTClear(table);
+  r := Run(lmOn, 4, AtomicMateScore - 4, Infinity, 1);
+  Require(stats.ProtectedNodes = 1, 'IIR mate bound');
+  // The first root child is not a cut node. Its first scout child is.
+  r := Run(lmOn, 8, 0, 1, 2);
+  Require((stats.CutNodes = 0) and (stats.PVNodes = 0), 'IIR cut below depth seven');
+  r := Run(lmOn, 9, 0, 1, 2);
+  Require((stats.CutNodes = 1) and (stats.Reduced = 1), 'IIR expected cut at depth seven');
+  Require(AtomicTTFindIndex(table, childKey) < 0, 'IIR interrupted TT write');
+  Guard('r3k2r/8/8/8/3p4/8/4P3/R3K2R w - - 0 1', 'e2e4');
+  Guard('r3k2r/8/8/8/8/8/2p5/R3K2R w - - 0 1', 'e1f1');
+  Guard('r3k2r/8/8/8/8/8/3K4/1R4R1 w - - 0 1', 'b1e1');
+  Guard('r6r/8/8/4k3/8/4K3/8/R6R w - - 0 1', 'e3e4');
+  Guard('krb5/1p1p4/1B6/3P4/8/8/8/4K2R w - - 0 1', 'e1f1');
+  Guard('2b3k1/3p4/8/8/8/8/5P2/K3B3 w - - 4 3', 'a1a2');
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  Require(AtomicTryUciMove('g1f3', board, undo) and AtomicTryUciMove('a7a6', board, undo),
+    'IIR setup');
+  ForceMove('f3g5');
+  r := Run(lmOn, 4, -Infinity, Infinity, 1);
+  Require(stats.ProtectedNodes = 1, 'IIR blast threat');
+  Require(AtomicTryUciMove('f3g5', board, undo), 'IIR attack');
+  ForceMove('a6a5');
+  r := Run(lmOn);
+  Require((stats.ProtectedNodes = 1) and (r.Score = -AtomicMateScore + 2),
+    'IIR winning explosion');
+  AtomicTTFree(table);
+  Writeln('Internal reductions OK');
+end;
+
 var mode: TAtomicDeeperTT;
 begin
   New(net);
@@ -724,6 +812,7 @@ begin
   CheckQuietPruning(false);
   CheckQuietPruning(true);
   CheckDeltaPruning;
+  CheckIIR;
   Dispose(net);
   Writeln('Deeper TT policies, windows, mate distances and draws OK');
 end.

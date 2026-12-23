@@ -37,6 +37,7 @@ begin
       entry.LateMove := true;
       entry.Futility := true;
       entry.Delta := true;
+      entry.IIR := true;
       entry.ReverseFutility := true;
       entry.Quiescence := true;
       entry.ContinuationCapturePenalty := true;
@@ -52,7 +53,7 @@ begin
         (entry.HistoryHash = High(QWord) - QWord(i)) and (entry.Key = key) and
         (entry.Age = 255) and (entry.ScoreAge = 254) and (entry.Bound = 3) and
         (entry.Depth = AtomicSearchMaxPly) and (entry.Rule50 = 99) and
-        entry.NullMove and entry.LateMove and entry.Futility and entry.Delta and entry.ReverseFutility and entry.Quiescence and
+        entry.NullMove and entry.LateMove and entry.Futility and entry.Delta and entry.IIR and entry.ReverseFutility and entry.Quiescence and
         entry.ContinuationCapturePenalty and entry.BoootImproving and
         (entry.BlastOptions = [abWin, abQ]), 'entry round trip');
     end;
