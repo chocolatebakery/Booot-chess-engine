@@ -19,19 +19,22 @@ from grouped_tt_sprt import DEFAULT_CUTE, FAIRY, check_log, sha
 BASE = ROOT / 'build/search_blast'
 NAMES = {'BlastWin': ('WinOn', 'WinOff'), 'ReversibleTT': ('TTOn', 'TTOff'),
          'PersistentTT': ('PersistOn', 'PersistOff'), 'NullMovePruning': ('NmpOn', 'NmpOff'),
-         'BoootTime': ('TimeOn', 'TimeOff'), 'BoootTTMove': ('MoveOn', 'MoveOff')}
+         'BoootTime': ('TimeOn', 'TimeOff'), 'BoootTTMove': ('MoveOn', 'MoveOff'),
+         'BoootSingular': ('SingularOn', 'SingularOff')}
 TC = '5+0.1'
 COMMON = dict(Threads=1, Hash=16, SearchMode='atomic', LMR='true', BoootLMR='true',
               QuietHistory='true', KillerMoves='false', BlastLMR='false', BlastQ='false')
 
 
 def setting(option, enabled):
-    if option == 'NullMovePruning':
+    if option in ('NullMovePruning', 'BoootSingular'):
         return 'on' if enabled else 'off'
     return str(enabled).lower()
 
 
 def common(option):
+    if option == 'BoootSingular':
+        return dict(common('BoootTTMove'), BoootTTMove='false')
     if option == 'BoootTTMove':
         return dict(common('BoootTime'), BoootTime='true', BoootIIR='off')
     if option == 'BoootTime':
@@ -267,7 +270,11 @@ def main():
         paths['engine'] = ROOT/'build/search_time/release/booot_atomic.exe'
     elif option == 'BoootTTMove':
         paths['engine'] = ROOT/'build/search_ttmove/release/booot_atomic.exe'
+    elif option == 'BoootSingular':
+        paths['engine'] = ROOT/'build/search_singular/candidate/booot_atomic.exe'
     hashes = {k:sha(p) for k,p in paths.items()}
+    if option == 'BoootSingular' and hashes['engine'] != 'c0affe435f11c1f433a12c7b7c581f9896a14ef96ad590e927d958ec7c11c59a':
+        raise ValueError('Expected BoootSingular candidate')
     if option == 'BoootTTMove' and hashes['engine'] != '03a5b9abea0d7ea2a5d1ae8bb79448eb1989a5df364b6bf924aa815a01f6e4b3':
         raise ValueError('Expected BoootTTMove candidate')
     if option == 'BoootTime' and hashes['engine'] != '2169a5acd278be9f6509e38cbe6ea63456a712f244e2adc2f378072b73d34a39':

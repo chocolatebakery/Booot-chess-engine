@@ -856,6 +856,104 @@ begin
   Writeln('Internal reductions OK');
 end;
 
+procedure CheckSingular;
+var stats: TAtomicSingular; r, baseline: TAtomicSearchResult; index: SizeInt;
+    entry, savedEntry: TAtomicMoveEntry;
+
+  function Run(mode: TAtomicMovePruningMode; depth: integer; limit: integer = 0): TAtomicSearchResult;
+  var saved: TBoard;
+  begin
+    saved := board;
+    FillChar(stats, SizeOf(stats), 0);
+    stats.Mode := mode;
+    Result := AtomicAdvancedSearch(board, depth, limit, [], nil, nil, net, nil, nil,
+      true, [rootMove], true, true, table, 0, -Infinity, false, nil, false, nil,
+      false, nil, false, nil, false, false, false, nil, nil, false, Infinity, false, false,
+      @pv, nil, nil, nil, nil, nil, nil, nil, nil, nil, @stats);
+    Require(CompareMem(@saved, @board, SizeOf(board)), 'singular board restoration');
+    if limit = 0 then Require(Result.Complete and (Result.Move = rootMove), 'singular root')
+    else Require(not Result.Complete and (Result.Nodes = limit), 'singular abort');
+  end;
+
+  procedure Seed(const fen, uci: string);
+  begin
+    SetBoard(fen, board);
+    AtomicRefresh(board);
+    ForceMove(uci);
+    AtomicTTClear(table);
+    r := Run(lmOn, 4);
+    index := AtomicTTFindIndex(table, childKey);
+    Require(index >= 0, 'singular TT fixture');
+    entry := table^.Entries[index];
+    Require((entry.Depth = 3) and entry.SingularLeft and (entry.Move <> 0), 'singular seed');
+    entry.Score := 0;
+    entry.Bound := 1;
+    savedEntry := entry;
+  end;
+
+  procedure Reject(const reason: string);
+  begin
+    table^.Entries[index] := entry;
+    r := Run(lmOn, 7, 1);
+    Require(stats.Attempts = 0, 'singular guard ' + reason);
+    entry := savedEntry;
+  end;
+
+begin
+  table := AtomicTTCreateBytes(1024 * 1024);
+  Seed(Initial, 'g1f3');
+  entry.Bound := 3;
+  Reject('upper');
+  entry.Depth := 2;
+  Reject('depth');
+  entry.HistoryHash := entry.HistoryHash xor 1;
+  Reject('history');
+  entry.Rule50 := 98;
+  Reject('rule50');
+  entry.ScoreAge := 255;
+  Reject('age');
+  entry.SingularLeft := false;
+  Reject('incompatible mode');
+  entry.DetachedMove := true;
+  Reject('move changed without score');
+  entry.Score := AtomicMateScore - 4;
+  Reject('mate');
+  entry.Move := 0;
+  Reject('no move');
+  // Interrupt after entering the exclusion node. Neither the result
+  // nor any scratch TT entry may escape to the real search.
+  entry.Bound := 2;
+  table^.Entries[index] := entry;
+  r := Run(lmOn, 7, 2);
+  Require((stats.Attempts = 1) and (stats.ProbeNodes = 1) and
+    (stats.Confirmed = 0) and (stats.Extended = 0), 'singular interrupted probe');
+  Require(CompareMem(@entry, @table^.Entries[index], SizeOf(entry)), 'singular TT pollution');
+  // The same NNUE position has many alternatives above this low threshold.
+  entry.Score := -10000;
+  table^.Entries[index] := entry;
+  r := Run(lmOn, 7, 100);
+  Require((stats.Attempts = 1) and (stats.ProbeNodes > 1) and
+    (stats.Extended = 0), 'singular alternative reaches threshold');
+  // d7d6 is the only legal move after e1f1. An empty set of alternatives
+  // must fail low even below a draw score, without declaring a terminal.
+  Seed('krb5/1p1p4/1B6/3P4/8/8/8/4K2R w - - 0 1', 'e1f1');
+  Require(StringMove(entry.Move) = 'd7d6', 'singular forced move');
+  table^.Entries[index] := entry;
+  r := Run(lmOn, 7);
+  Require((stats.Attempts = 1) and (stats.Confirmed = 1) and (stats.Forced = 1) and
+    (stats.ProbeNodes = 1) and (stats.Extended = 1), 'singular forced extension');
+  Require((r.PV.Count >= 2) and (r.PV.Moves[1] = entry.Move), 'real PV after exclusion');
+  Require(table^.Entries[index].Depth = 6, 'singular parent depth');
+  AtomicTTClear(table);
+  baseline := Run(lmOff, 8);
+  Require(r.Score = baseline.Score, 'single forced extension must equal one extra ply');
+  // A real winning explosion takes priority over a non-mate TT suggestion.
+  Seed('rnbqkbnr/1ppppppp/p7/6N1/8/8/PPPPPPPP/RNBQKB1R b KQkq - 1 2', 'a6a5');
+  Reject('immediate explosion');
+  AtomicTTFree(table);
+  Writeln('Singular extensions and exclusion OK');
+end;
+
 var mode: TAtomicDeeperTT;
 begin
   New(net);
@@ -882,6 +980,7 @@ begin
   CheckBoootTTMove(false, true);
   CheckBoootTTMove(true, false);
   CheckBoootTTMove(true, true);
+  CheckSingular;
   Dispose(net);
   Writeln('Deeper TT policies, windows, mate distances and draws OK');
 end.

@@ -38,12 +38,16 @@ begin
       entry.Futility := true;
       entry.Delta := true;
       entry.IIR := true;
+      entry.DetachedMove := true;
+      entry.SingularLeft := true;
       entry.ReverseFutility := true;
       entry.Quiescence := true;
       entry.ContinuationCapturePenalty := true;
       entry.BoootImproving := true;
       entry.BlastOptions := [abWin, abQ];
       table^.Entries[index] := entry;
+      table^.Entries[index].Rule50 := 0;
+      table^.Entries[index].Rule50 := 99;
       table^.Entries[index].LMR := true;
       table^.Entries[index].LMR := false;
       table^.Entries[index].Bound := 0;
@@ -53,7 +57,7 @@ begin
         (entry.HistoryHash = High(QWord) - QWord(i)) and (entry.Key = key) and
         (entry.Age = 255) and (entry.ScoreAge = 254) and (entry.Bound = 3) and
         (entry.Depth = AtomicSearchMaxPly) and (entry.Rule50 = 99) and
-        entry.NullMove and entry.LateMove and entry.Futility and entry.Delta and entry.IIR and entry.ReverseFutility and entry.Quiescence and
+        entry.DetachedMove and entry.SingularLeft and entry.NullMove and entry.LateMove and entry.Futility and entry.Delta and entry.IIR and entry.ReverseFutility and entry.Quiescence and
         entry.ContinuationCapturePenalty and entry.BoootImproving and
         (entry.BlastOptions = [abWin, abQ]), 'entry round trip');
     end;
