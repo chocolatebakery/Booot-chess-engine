@@ -93,7 +93,7 @@ type
     Entries: array of TAtomicMoveEntry;
     Network: PAtomicNetwork; // One immutable evaluator per private table.
     Mask: SizeUInt;
-    Grouped, Reversible: boolean;
+    Grouped, Reversible, BoootTTMove: boolean;
     Deeper: TAtomicDeeperTT;
     Age: byte; // zero for transient tables
     ReusedEntries, ReusedScores: Int64;
@@ -114,7 +114,7 @@ function AtomicBoootLMPLimit(depth: integer; improving: boolean): integer;
 function AtomicBoootFutilityMargin(depth, ordinal: integer; improving: boolean): integer;
 function AtomicTTEntriesForBudget(bytes: QWord): SizeUInt;
 function AtomicTTCreateBytes(bytes: QWord; grouped: boolean = false; reversible: boolean = false;
-  deeper: TAtomicDeeperTT = dtOff): PAtomicMoveTable;
+  deeper: TAtomicDeeperTT = dtOff; boootTTMove: boolean = false): PAtomicMoveTable;
 procedure AtomicTTClear(table: PAtomicMoveTable);
 procedure AtomicTTNewSearch(table: PAtomicMoveTable);
 procedure AtomicTTFree(var table: PAtomicMoveTable);
@@ -185,7 +185,7 @@ begin
 end;
 
 function AtomicTTCreateBytes(bytes: QWord; grouped, reversible: boolean;
-  deeper: TAtomicDeeperTT): PAtomicMoveTable;
+  deeper: TAtomicDeeperTT; boootTTMove: boolean): PAtomicMoveTable;
 var count: SizeUInt;
 begin
   Result := nil;
@@ -201,6 +201,7 @@ begin
     Result^.ReusedScores := 0;
     Result^.Reversible := reversible;
     Result^.Deeper := deeper;
+    Result^.BoootTTMove := boootTTMove;
     Result^.Grouped := grouped and (count >= 4);
   except
     Dispose(Result);
@@ -1405,7 +1406,13 @@ begin
       AtomicBoootUpdateContinuations(state.Continuation^, state.Contexts, ply,
         board, alphaMove, depth, Result - beta, oldQuiet, quietCount,
         state.UseBoootContinuationBonus);
-    StoreTableMove(board, bestMove, state.MoveTable);
+    // Booot Search/FV and HashSave: on fail-low preserve a previous
+    // move for this key. StoreScore still writes the upper bound and
+    // clears any unrelated move when it replaces a different key.
+    if (state.MoveTable <> nil) and state.MoveTable^.BoootTTMove then
+      StoreTableMove(board, alphaMove, state.MoveTable)
+    else
+      StoreTableMove(board, bestMove, state.MoveTable);
     StoreScore(board, depth, ply, originalAlpha, beta, Result, state);
   end;
 end;

@@ -49,6 +49,7 @@ type
     FUseAspirationFailHighReduction: boolean;
     FUseBoootLMR, FUseBoootImproving, FUseGroupedTT, FUseReversibleTT: boolean;
     FDeeperTT: TAtomicDeeperTT;
+    FBoootTTMove: boolean;
     FBlast: TAtomicBlastConfig;
     FMatePruning: TAtomicMatePruning;
     FRFP: TAtomicRFP;
@@ -240,7 +241,7 @@ begin
   bytes := QWord(FHashMB) * 1024 * 1024 div QWord(count);
   if Result = nil then
   try
-    Result := AtomicTTCreateBytes(bytes, FUseGroupedTT, FUseReversibleTT, FDeeperTT);
+    Result := AtomicTTCreateBytes(bytes, FUseGroupedTT, FUseReversibleTT, FDeeperTT, FBoootTTMove);
   except
     on e: EOutOfMemory do
       SendLine('info string Hash allocation failed; continuing without this table');
@@ -1209,6 +1210,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     blastOptions: TAtomicBlastOptions; blastOption: TAtomicBlastOption;
     useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT: boolean;
     deeperTT: TAtomicDeeperTT;
+    boootTTMove: boolean;
     net, newNet: PAtomicNetwork; filename, error: string; i, valueIndex, captureVictimWeight, paramValue, searchThreads, hashMB: integer;
     accumulator: TAtomicAccumulator; outcome: TAtomicOutcome;
 
@@ -1253,6 +1255,7 @@ begin
   useGroupedTT := false;
   useReversibleTT := false;
   deeperTT := dtOff;
+  boootTTMove := false;
   blastOptions := [];
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
@@ -1296,6 +1299,7 @@ begin
         SendLine('option name BlastQ type check default false');
         SendLine('option name PersistentTT type check default false');
         SendLine('option name Clear Hash type button');
+        SendLine('option name BoootTTMove type check default false');
         SendLine('option name GroupedTT type check default false');
         SendLine('option name ReversibleTT type check default false');
         SendLine('option name DeeperTT type combo default off var off var exact var bounds var all');
@@ -1393,13 +1397,15 @@ begin
       end
       else if (words[0] = 'setoption') and (words.Count >= 5) and
               (words[1] = 'name') and ((LowerCase(words[2]) = 'groupedtt') or
-              (LowerCase(words[2]) = 'reversiblett')) and
+              (LowerCase(words[2]) = 'reversiblett') or (LowerCase(words[2]) = 'boootttmove')) and
               (LowerCase(words[3]) = 'value') then
       begin
         if (LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false') then
         begin
           InvalidateTables;
-          if LowerCase(words[2]) = 'reversiblett' then
+          if LowerCase(words[2]) = 'boootttmove' then
+            boootTTMove := LowerCase(words[4]) = 'true'
+          else if LowerCase(words[2]) = 'reversiblett' then
             useReversibleTT := LowerCase(words[4]) = 'true'
           else useGroupedTT := LowerCase(words[4]) = 'true';
         end;
@@ -1705,6 +1711,7 @@ begin
           captureVictimWeight, searchThreads, hashMB, useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT, deeperTT);
         if advanced and persistentTT then worker.FSession := @session;
         worker.FTimePlan := timePlan;
+        worker.FBoootTTMove := boootTTMove and advanced;
         worker.FDiagnostics := diagnostics;
         if advanced then worker.FBlast.Options := blastOptions;
         worker.FBlast.Measure := diagnostics and advanced;

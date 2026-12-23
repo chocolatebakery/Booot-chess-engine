@@ -38,6 +38,22 @@ class ReversibleTTMatch(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_results(self.log, pairs)
 
+    def test_booot_tt_move_isolation(self):
+        fixed = dict(common('BoootTTMove'), EvalFile='v17.nnue', UCI_Variant='atomic')
+        self.assertEqual(fixed['BoootTime'], 'true')
+        self.assertEqual(fixed['BoootIIR'], 'off')
+        lines = []
+        for name, mode in [('MoveOn(0)', 'true'), ('MoveOff(1)', 'false')]:
+            for key, setting in dict(fixed, BoootTTMove=mode).items():
+                lines.append(f'>{name}: setoption name {key} value {setting}')
+            lines.extend([f'<{name}: info string NNUE loaded v17.nnue', f'>{name}: go wtime 5100'])
+        log = '\n'.join(lines + ['Finished game 1 ', 'Finished game 2 ', 'Finished match'])
+        validate_log(log, 'v17.nnue', 1, 'BoootTTMove')
+        for bad in ['BoootTTMove value true', 'BoootTTMove value false', 'BoootTime value true',
+                    'BoootIIR value off', 'PersistentTT value false', 'GroupedTT value false']:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_log(log.replace(bad, bad + 'X', 1), 'v17.nnue', 1, 'BoootTTMove')
+
     def test_clock_isolation(self):
         fixed = dict(common('BoootTime'), EvalFile='v17.nnue', UCI_Variant='atomic')
         lines = []

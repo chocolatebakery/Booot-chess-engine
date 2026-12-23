@@ -19,7 +19,7 @@ from grouped_tt_sprt import DEFAULT_CUTE, FAIRY, check_log, sha
 BASE = ROOT / 'build/search_blast'
 NAMES = {'BlastWin': ('WinOn', 'WinOff'), 'ReversibleTT': ('TTOn', 'TTOff'),
          'PersistentTT': ('PersistOn', 'PersistOff'), 'NullMovePruning': ('NmpOn', 'NmpOff'),
-         'BoootTime': ('TimeOn', 'TimeOff')}
+         'BoootTime': ('TimeOn', 'TimeOff'), 'BoootTTMove': ('MoveOn', 'MoveOff')}
 TC = '5+0.1'
 COMMON = dict(Threads=1, Hash=16, SearchMode='atomic', LMR='true', BoootLMR='true',
               QuietHistory='true', KillerMoves='false', BlastLMR='false', BlastQ='false')
@@ -32,6 +32,8 @@ def setting(option, enabled):
 
 
 def common(option):
+    if option == 'BoootTTMove':
+        return dict(common('BoootTime'), BoootTime='true', BoootIIR='off')
     if option == 'BoootTime':
         return dict(common('NullMovePruning'), NullMovePruning='off', LateMovePruning='off',
                     FutilityPruning='off', DeltaPruning='off', Aspiration='true',
@@ -263,7 +265,11 @@ def main():
         paths['engine'] = ROOT/'build/search_nmp/release/booot_atomic.exe'
     elif option == 'BoootTime':
         paths['engine'] = ROOT/'build/search_time/release/booot_atomic.exe'
+    elif option == 'BoootTTMove':
+        paths['engine'] = ROOT/'build/search_ttmove/release/booot_atomic.exe'
     hashes = {k:sha(p) for k,p in paths.items()}
+    if option == 'BoootTTMove' and hashes['engine'] != '03a5b9abea0d7ea2a5d1ae8bb79448eb1989a5df364b6bf924aa815a01f6e4b3':
+        raise ValueError('Expected BoootTTMove candidate')
     if option == 'BoootTime' and hashes['engine'] != '2169a5acd278be9f6509e38cbe6ea63456a712f244e2adc2f378072b73d34a39':
         raise ValueError('Expected BoootTime candidate')
     if option == 'NullMovePruning' and hashes['engine'] != 'b197543efb1eefd0f4e238266e4ff1a3fa49458b7292cf64fab0cb4ca1f233da':

@@ -703,6 +703,71 @@ begin
   Writeln('Delta pruning OK');
 end;
 
+procedure CheckBoootTTMove(grouped, enabled: boolean);
+var index, rootIndex: SizeInt; entry: TAtomicMoveEntry;
+    r, baseline: TAtomicSearchResult; candidate, i, count: integer;
+    child: TBoard; undo: TAtomicUndo; moves: TMoveList; acc: TAtomicAccumulator;
+begin
+  SetBoard(Initial, board);
+  AtomicRefresh(board);
+  ForceMove('g1f3');
+  // Solve shares these controls with the pruning fixtures. A static
+  // cutoff would bypass the move loop in the lower-bound case.
+  FillChar(rfp, SizeOf(rfp), 0);
+  FillChar(mdp, SizeOf(mdp), 0);
+  table := AtomicTTCreateBytes(1024 * 1024, grouped, false, dtOff, enabled);
+  // A fresh upper bound has no alpha-improving move.
+  r := Solve(2, -4001, -4000);
+  index := AtomicTTFindIndex(table, childKey);
+  Require(index >= 0, 'missing TT upper bound');
+  entry := table^.Entries[index];
+  Require((entry.Bound = 3) and (entry.Depth = 1) and (entry.Score = -r.Score)
+    and ((entry.Move = 0) = enabled), 'TT upper bound and ordering move');
+  rootIndex := AtomicTTFindIndex(table, board.Key);
+  Require((rootIndex >= 0) and (table^.Entries[rootIndex].Move = rootMove), 'TT root move');
+  r := Solve(2, -4001, -4000);
+  Require(r.Nodes = 1, 'upper bound must still cut without a move');
+
+  // Choose an existing suggestion distinct from the actual best reply.
+  AtomicTTClear(table);
+  baseline := Solve(2, -Infinity, Infinity);
+  index := AtomicTTFindIndex(table, childKey);
+  entry := table^.Entries[index];
+  Require((entry.Bound = 1) and (entry.Move <> 0), 'TT exact move');
+  child := board;
+  AtomicMakeMove(rootMove, child, undo);
+  count := AtomicLegalMoves(child, moves);
+  candidate := 0;
+  for i := 0 to count - 1 do
+    if moves[i].move <> entry.Move then
+    begin
+      AtomicMakeMove(moves[i].move, child, undo);
+      AtomicNNRefresh(net^, child, acc);
+      if AtomicNNEvaluate(net^, child, acc) > baseline.Score then candidate := moves[i].move;
+      AtomicUnmakeMove(child, undo);
+      if candidate <> 0 then Break;
+    end;
+  Require(candidate <> 0, 'need an inferior reply');
+  table^.Entries[index].Bound := 0;
+  table^.Entries[index].Move := candidate;
+  r := Solve(2, -4001, -4000);
+  Require((r.Nodes > 1) and (table^.Entries[index].Bound = 3) and
+    ((table^.Entries[index].Move = candidate) = enabled), 'TT same-key fail-low');
+  AtomicTTClear(table);
+  r := Solve(2, 4000, 4001);
+  index := AtomicTTFindIndex(table, childKey);
+  Require((index >= 0) and (table^.Entries[index].Bound = 2)
+    and (table^.Entries[index].Move <> 0), 'TT cutoff move');
+  if not grouped then
+  begin
+    table^.Entries[index].Key := childKey xor (Int64(1) shl 60);
+    r := Solve(2, -4001, -4000);
+    Require((table^.Entries[index].Key = childKey) and
+      ((table^.Entries[index].Move = 0) = enabled), 'TT collision inherited move');
+  end;
+  AtomicTTFree(table);
+end;
+
 procedure CheckIIR;
 var stats: TAtomicIIR; r, baseline: TAtomicSearchResult; index: SizeInt;
     undo: TAtomicUndo;
@@ -813,6 +878,10 @@ begin
   CheckQuietPruning(true);
   CheckDeltaPruning;
   CheckIIR;
+  CheckBoootTTMove(false, false);
+  CheckBoootTTMove(false, true);
+  CheckBoootTTMove(true, false);
+  CheckBoootTTMove(true, true);
   Dispose(net);
   Writeln('Deeper TT policies, windows, mate distances and draws OK');
 end.

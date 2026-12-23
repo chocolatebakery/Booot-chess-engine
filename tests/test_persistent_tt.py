@@ -96,7 +96,26 @@ class PersistentTT(unittest.TestCase):
         options = self.s.setup()
         self.assertIn('option name PersistentTT type check default false', options)
         self.assertIn('option name Clear Hash type button', options)
+        self.assertIn('option name BoootTTMove type check default false', options)
         self.s.send('setoption name PersistentTT value true')
+
+    def test_booot_tt_move_policy(self):
+        for threads, grouped in [(1, 'false'), (4, 'true')]:
+            self.s.send(f'setoption name Threads value {threads}')
+            self.s.send(f'setoption name GroupedTT value {grouped}')
+            baseline = self.s.search(START, 'go depth 5')
+            self.s.send('setoption name BoootTTMove value true')
+            cold = self.s.search(START, 'go depth 5')
+            self.assertEqual((cold['tt']['age'], cold['tt']['reused']), (1, 0))
+            self.assertEqual(cold['tt']['tables'], threads)
+            self.assertNotEqual(cold['trace'], baseline['trace'])
+            warm = self.s.search(START, 'go depth 5')
+            self.assertEqual(warm['tt']['age'], 2)
+            self.assertGreater(warm['tt']['reused'], 0)
+            self.s.send('setoption name BoootTTMove value false')
+            reset = self.s.search(START, 'go depth 5')
+            for key in ('tt', 'trace', 'pv', 'bestmove'):
+                self.assertEqual(reset[key], baseline[key])
 
     def test_reuse_and_clear(self):
         cold = self.s.search()
