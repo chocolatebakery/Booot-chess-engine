@@ -1229,7 +1229,7 @@ begin
   diagnostics := false;
   useCaptureHistory := false;
   useRootCaptureHistory := false;
-  boootTime := false;
+  boootTime := true;
   FillChar(maxMovesToGo, SizeOf(maxMovesToGo), 0);
   useAspiration := true;
   useAspirationFailHighReduction := false;
@@ -1289,7 +1289,7 @@ begin
         SendLine('option name CounterMoves type check default false');
         SendLine('option name CaptureHistory type check default false');
         SendLine('option name RootCaptureHistory type check default false');
-        SendLine('option name BoootTime type check default false');
+        SendLine('option name BoootTime type check default true');
         SendLine('option name Aspiration type check default true');
         SendLine('option name AspirationFailHighReduction type check default false');
         SendLine('option name BoootOrdering type check default false');

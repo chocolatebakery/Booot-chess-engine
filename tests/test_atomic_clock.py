@@ -21,11 +21,9 @@ class AtomicClock(unittest.TestCase):
     def setUp(self):
         self.s = Session(ENGINE)
         self.addCleanup(self.s.close)
-        self.assertIn('option name BoootTime type check default false', self.s.setup())
+        self.assertIn('option name BoootTime type check default true', self.s.setup())
 
-    def test_booot_controls(self):
-        self.s.send('setoption name BoootTime value true')
-
+    def test_booot_controls_by_default(self):
         def verify(position, clock, normal, maximum):
             row = self.s.search(position, 'go depth 2 ' + clock)
             self.assertEqual(timing(row)[:2], (normal, 'depth'))
@@ -88,7 +86,8 @@ class AtomicClock(unittest.TestCase):
             self.assertEqual(timing(row)[:2], (1, 'time'))
             self.assertIn(chess.Move.from_uci(row['bestmove']), chess.variant.AtomicBoard().legal_moves)
 
-    def test_deadlines(self):
+    def test_fixed_deadlines(self):
+        self.s.send('setoption name BoootTime value false')
         for threads in (1, 4):
             self.s.send(f'setoption name Threads value {threads}')
             for position, go, expected in (
