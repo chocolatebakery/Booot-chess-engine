@@ -34,6 +34,9 @@ type
     FDepth: integer;
     FNodeLimit: Int64;
     FDeadline: QWord;
+    FTimePlan: TBoootTimePlan;
+    FClockMove, FClockScore: integer;
+    FRootResearch: TAtomicRootResearch;
     FStarted: TEvent;
     FRestrictRoot: boolean;
     FAllowedMoves: TMoves;
@@ -69,6 +72,9 @@ type
     FStartedDepth, FCompletedDepth, FSelDepth: integer;
     FCompletedNodes: Int64;
     FStopReason: string;
+    procedure UseReserve(const reason: string);
+    procedure RootResearch;
+    function ClockFinished(const res: TAtomicSearchResult): boolean;
     procedure BeginIteration(depth: integer);
     procedure TraceAttempt(depth, alpha, beta: integer; nodes: Int64;
       const res: TAtomicSearchResult; complete: boolean);
@@ -249,6 +255,49 @@ end;
 function TSearchWorker.ShouldStop: boolean;
 begin
   Result := Terminated or ((FDeadline <> 0) and (SearchTicks >= FDeadline));
+end;
+
+// Only the coordinator writes FDeadline. In parallel search these
+// transitions take place before launching tasks or after joining them.
+procedure TSearchWorker.UseReserve(const reason: string);
+var maximum: QWord;
+begin
+  if FTimePlan.MaximumMS <= FTimePlan.NormalMS then Exit;
+  maximum := FStartTicks + SearchDurationTicks(FTimePlan.MaximumMS);
+  if (FDeadline >= maximum) or ShouldStop then Exit;
+  FDeadline := maximum;
+  if FDiagnostics then
+    SendLine('info string clock extend ' + reason + ' depth ' + IntToStr(FStartedDepth) +
+      ' limit ' + IntToStr(FTimePlan.MaximumMS));
+end;
+
+procedure TSearchWorker.RootResearch;
+begin
+  UseReserve('root');
+end;
+
+function TSearchWorker.ClockFinished(const res: TAtomicSearchResult): boolean;
+var budget: Int64; elapsed: QWord;
+begin
+  Result := false;
+  if (FTimePlan.NormalMS = 0) or (FCompletedDepth >= FDepth) or Terminated or
+     ((FNodeLimit > 0) and (FCompletedNodes >= FNodeLimit)) then Exit;
+  elapsed := SearchElapsedMS(FStartTicks, SearchTicks);
+  budget := BoootNextBudget(FTimePlan, FClockMove, res.Move, elapsed);
+  // Never revive an expired normal deadline after a slow iteration.
+  if ShouldStop then budget := 0;
+  if FDiagnostics then
+    SendLine('info string clock iteration ' + IntToStr(FCompletedDepth) +
+      ' changed ' + IntToStr(Ord(FClockMove <> res.Move)) +
+      ' elapsed ' + IntToStr(elapsed) + ' next ' + IntToStr(budget));
+  FClockMove := res.Move;
+  FClockScore := res.Score;
+  if budget = 0 then
+  begin
+    FStopReason := 'time';
+    Exit(true);
+  end;
+  FDeadline := FStartTicks + SearchDurationTicks(budget);
 end;
 
 procedure TSearchWorker.BeginIteration(depth: integer);
@@ -659,6 +708,10 @@ begin
         Break;
       end;
       bestScore := resultAtDepth.Score;
+      // The parallel root has no aspiration loop. Compare its previous
+      // best move with the same +/-10 window before starting the groups.
+      if (FTimePlan.NormalMS > 0) and (depth > 5) and
+         (Abs(bestScore - FClockScore) >= 10) then UseReserve('parallel-score');
       for i := 0 to workerCount - 1 do SetLength(groups[i], 0);
       j := 0;
       for i := 0 to count - 1 do
@@ -752,6 +805,7 @@ begin
       ReportIteration(depth, totalNodes, resultAtDepth);
       if Abs(resultAtDepth.Score) >= AtomicMateScore - AtomicSearchMaxPly then
       begin FStopReason := 'mate'; Break; end;
+      if ClockFinished(resultAtDepth) then Break;
     end;
   finally
     if FSession = nil then
@@ -783,6 +837,9 @@ begin
     SendLine('info string search budget ms ' + IntToStr(remaining) +
       ' nodes ' + IntToStr(FNodeLimit) + ' depth ' + IntToStr(FDepth) +
       ' threads ' + IntToStr(FThreads));
+    if FTimePlan.NormalMS > 0 then
+      SendLine('info string clock normal ' + IntToStr(FTimePlan.NormalMS) +
+        ' maximum ' + IntToStr(FTimePlan.MaximumMS) + ' overhead ' + IntToStr(FTimePlan.OverheadMS));
   end;
   continuationPtr := nil;
   counterPtr := nil;
@@ -813,6 +870,7 @@ begin
     ExecuteParallel;
     Exit;
   end;
+  if FTimePlan.NormalMS > 0 then FRootResearch := RootResearch;
   if FAdvanced and not ShouldStop then
     FMoveTable := AcquireTable(0, 1);
   bestMove := 0;
@@ -859,7 +917,7 @@ begin
         resultAtDepth := AtomicAdvancedSearch(FBoard, attemptDepth, remaining, FKeys, nil, nil,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
           FCaptureVictimWeight, rootAlpha, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
-          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta)
+          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, FRootResearch)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, remaining, FKeys,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, @FPV);
@@ -874,6 +932,7 @@ begin
       begin iterationComplete := true; Break; end;
       if resultAtDepth.Score <= rootAlpha then
       begin
+        UseReserve('fail-low');
         retryReduction := 0;
         rootBeta := (rootAlpha + rootBeta) div 2;
         rootAlpha := resultAtDepth.Score - delta;
@@ -881,6 +940,7 @@ begin
       end
       else if resultAtDepth.Score >= rootBeta then
       begin
+        UseReserve('fail-high');
         rootBeta := resultAtDepth.Score + delta;
         if rootBeta > AtomicMateScore + 1 then rootBeta := AtomicMateScore + 1;
         // Booot's hbc grows only for scores below 1200 cp in magnitude.
@@ -908,6 +968,7 @@ begin
     if (resultAtDepth.Outcome <> aoOngoing) or (bestMove = 0) then Break;
     if (abWin in FBlast.Options) and (lastScore = AtomicMateScore - 1) then
     begin FStopReason := 'mate'; Break; end;
+    if ClockFinished(resultAtDepth) then Break;
   end;
   ReportStop(totalNodes);
   // A stop can arrive before depth 1 starts: still produce a legal move when
@@ -1127,7 +1188,9 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
     nullMode: TAtomicNMPMode;
     lateMode, futilityMode, deltaMode, quietMode: TAtomicMovePruningMode;
-    useCounterMoves, diagnostics, persistentTT, matePruning, reverseFutility: boolean;
+    useCounterMoves, diagnostics, persistentTT, matePruning, reverseFutility, boootTime: boolean;
+    timePlan: TBoootTimePlan;
+    maxMovesToGo: array[White..Black] of Int64;
     session: TSessionTables;
     blastOptions: TAtomicBlastOptions; blastOption: TAtomicBlastOption;
     useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT: boolean;
@@ -1166,6 +1229,8 @@ begin
   diagnostics := false;
   useCaptureHistory := false;
   useRootCaptureHistory := false;
+  boootTime := false;
+  FillChar(maxMovesToGo, SizeOf(maxMovesToGo), 0);
   useAspiration := true;
   useAspirationFailHighReduction := false;
   useBoootLMR := true;
@@ -1224,6 +1289,7 @@ begin
         SendLine('option name CounterMoves type check default false');
         SendLine('option name CaptureHistory type check default false');
         SendLine('option name RootCaptureHistory type check default false');
+        SendLine('option name BoootTime type check default false');
         SendLine('option name Aspiration type check default true');
         SendLine('option name AspirationFailHighReduction type check default false');
         SendLine('option name BoootOrdering type check default false');
@@ -1272,6 +1338,11 @@ begin
         else if LowerCase(words[4]) = 'audit' then nullMode := nmAudit
         else nullMode := nmOff;
       end
+      else if (words[0] = 'setoption') and (words.Count = 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'booottime') and
+              (LowerCase(words[3]) = 'value') and
+              ((LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false')) then
+        boootTime := LowerCase(words[4]) = 'true'
       else if (words[0] = 'setoption') and (words.Count = 5) and
               (words[1] = 'name') and (LowerCase(words[2]) = 'searchdiagnostics') and
               (LowerCase(words[3]) = 'value') then
@@ -1542,6 +1613,7 @@ begin
       else if words[0] = 'ucinewgame' then
       begin
         InvalidateTables;
+        FillChar(maxMovesToGo, SizeOf(maxMovesToGo), 0);
         SetBoard(StartFen, board);
         AtomicRefresh(board);
         SetLength(keys, 0);
@@ -1584,6 +1656,7 @@ begin
         begin remaining := NumberAfter(words, 'wtime', -1); incTime := NumberAfter(words, 'winc', 0); end
         else begin remaining := NumberAfter(words, 'btime', -1); incTime := NumberAfter(words, 'binc', 0); end;
         timeBudget := 0;
+        FillChar(timePlan, SizeOf(timePlan), 0);
         // A practically unlimited clock should not overflow the monotonic timer.
         if moveTime > 2147483647 then moveTime := 2147483647;
         if remaining > 2147483647 then remaining := 2147483647;
@@ -1593,6 +1666,12 @@ begin
         begin
           if moveTime < 1 then moveTime := 1;
           timeBudget := moveTime;
+        end
+        else if (remaining >= 0) and boootTime then
+        begin
+          timePlan := BoootTimePlan(remaining, incTime, NumberAfter(words, 'movestogo', 0),
+            maxMovesToGo[board.SideToMove]);
+          timeBudget := timePlan.NormalMS;
         end
         else if remaining >= 0 then
         begin
@@ -1608,6 +1687,7 @@ begin
           advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates,
           captureVictimWeight, searchThreads, hashMB, useCounterMoves, useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT, deeperTT);
         if advanced and persistentTT then worker.FSession := @session;
+        worker.FTimePlan := timePlan;
         worker.FDiagnostics := diagnostics;
         if advanced then worker.FBlast.Options := blastOptions;
         worker.FBlast.Measure := diagnostics and advanced;

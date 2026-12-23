@@ -38,6 +38,22 @@ class ReversibleTTMatch(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_results(self.log, pairs)
 
+    def test_clock_isolation(self):
+        fixed = dict(common('BoootTime'), EvalFile='v17.nnue', UCI_Variant='atomic')
+        lines = []
+        for name, mode in [('TimeOn(0)', 'true'), ('TimeOff(1)', 'false')]:
+            for key, setting in dict(fixed, BoootTime=mode).items():
+                lines.append(f'>{name}: setoption name {key} value {setting}')
+            lines.extend([f'<{name}: info string NNUE loaded v17.nnue', f'>{name}: go wtime 5100'])
+        log = '\n'.join(lines + ['Finished game 1 ', 'Finished game 2 ', 'Finished match'])
+        validate_log(log, 'v17.nnue', 1, 'BoootTime')
+        for bad in ['BoootTime value true', 'BoootTime value false', 'Aspiration value true',
+                    'NullMovePruning value off', 'DeltaPruning value off']:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_log(log.replace(bad, bad + 'X', 1), 'v17.nnue', 1, 'BoootTime')
+        with self.assertRaises(ValueError):
+            validate_log(log + '\nWhite loses on time', 'v17.nnue', 1, 'BoootTime')
+
     def test_null_move_excludes_audit_and_other_pruning(self):
         fixed = dict(common('NullMovePruning'), EvalFile='v17.nnue', UCI_Variant='atomic')
         lines = []

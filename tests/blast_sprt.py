@@ -18,7 +18,8 @@ from grouped_tt_sprt import DEFAULT_CUTE, FAIRY, check_log, sha
 
 BASE = ROOT / 'build/search_blast'
 NAMES = {'BlastWin': ('WinOn', 'WinOff'), 'ReversibleTT': ('TTOn', 'TTOff'),
-         'PersistentTT': ('PersistOn', 'PersistOff'), 'NullMovePruning': ('NmpOn', 'NmpOff')}
+         'PersistentTT': ('PersistOn', 'PersistOff'), 'NullMovePruning': ('NmpOn', 'NmpOff'),
+         'BoootTime': ('TimeOn', 'TimeOff')}
 TC = '5+0.1'
 COMMON = dict(Threads=1, Hash=16, SearchMode='atomic', LMR='true', BoootLMR='true',
               QuietHistory='true', KillerMoves='false', BlastLMR='false', BlastQ='false')
@@ -31,6 +32,10 @@ def setting(option, enabled):
 
 
 def common(option):
+    if option == 'BoootTime':
+        return dict(common('NullMovePruning'), NullMovePruning='off', LateMovePruning='off',
+                    FutilityPruning='off', DeltaPruning='off', Aspiration='true',
+                    AspirationFailHighReduction='false')
     if option == 'NullMovePruning':
         return dict(COMMON, BlastWin='false', GroupedTT='false', ReversibleTT='false',
                     PersistentTT='false', DeeperTT='off', ReverseFutility='false',
@@ -256,7 +261,11 @@ def main():
         paths['engine'] = ROOT/'build/search_tt4/candidate/booot_atomic.exe'
     elif option == 'NullMovePruning':
         paths['engine'] = ROOT/'build/search_nmp/release/booot_atomic.exe'
+    elif option == 'BoootTime':
+        paths['engine'] = ROOT/'build/search_time/release/booot_atomic.exe'
     hashes = {k:sha(p) for k,p in paths.items()}
+    if option == 'BoootTime' and hashes['engine'] != '2169a5acd278be9f6509e38cbe6ea63456a712f244e2adc2f378072b73d34a39':
+        raise ValueError('Expected BoootTime candidate')
     if option == 'NullMovePruning' and hashes['engine'] != 'b197543efb1eefd0f4e238266e4ff1a3fa49458b7292cf64fab0cb4ca1f233da':
         raise ValueError('Expected NMP candidate')
     if option == 'PersistentTT' and hashes['engine'] != 'b103f87036468decb267820ef7f38f498b88aa09c52739c0c1eb114899c056ae':

@@ -18,6 +18,7 @@ const
   AtomicDeltaMargin = 80;
 
 type
+  TAtomicRootResearch = procedure of object;
   TAtomicBlastOption = (abWin, abLMR, abQ);
   TAtomicBlastOptions = set of TAtomicBlastOption;
   TAtomicBlastConfig = record
@@ -149,7 +150,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   pv: PAtomicPVTable = nil; blast: PAtomicBlastConfig = nil;
   matePruning: PAtomicMatePruning = nil; rfp: PAtomicRFP = nil;
   nmp: PAtomicNMP = nil; lmp: PAtomicLMP = nil; fp: PAtomicMovePruning = nil;
-  delta: PAtomicMovePruning = nil): TAtomicSearchResult;
+  delta: PAtomicMovePruning = nil; onRootResearch: TAtomicRootResearch = nil): TAtomicSearchResult;
 
 implementation
 
@@ -1379,7 +1380,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   useRootCaptureHistory: boolean; rootBeta: integer; useBoootLMR, useBoootImproving: boolean;
   pv: PAtomicPVTable; blast: PAtomicBlastConfig;
   matePruning: PAtomicMatePruning; rfp: PAtomicRFP; nmp: PAtomicNMP; lmp: PAtomicLMP;
-  fp, delta: PAtomicMovePruning): TAtomicSearchResult;
+  fp, delta: PAtomicMovePruning; onRootResearch: TAtomicRootResearch): TAtomicSearchResult;
 var scratch: array of TAdvancedState;
     state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
@@ -1582,7 +1583,11 @@ begin
     begin
       value := -Search(board, depth - 1, 1, -alpha - 1, -alpha, state);
       if not state.Aborted and (value > alpha) and (value < rootBeta) then
+      begin
+        // Booot RootSearch grants time to verify a new contender.
+        if Assigned(onRootResearch) then onRootResearch();
         value := -Search(board, depth - 1, 1, -rootBeta, -alpha, state);
+      end;
     end
     else value := -Search(board, depth - 1, 1, -rootBeta, -alpha, state);
     AtomicUnmakeMove(board, undo);
