@@ -20,19 +20,22 @@ BASE = ROOT / 'build/search_blast'
 NAMES = {'BlastWin': ('WinOn', 'WinOff'), 'ReversibleTT': ('TTOn', 'TTOff'),
          'PersistentTT': ('PersistOn', 'PersistOff'), 'NullMovePruning': ('NmpOn', 'NmpOff'),
          'BoootTime': ('TimeOn', 'TimeOff'), 'BoootTTMove': ('MoveOn', 'MoveOff'),
-         'BoootSingular': ('SingularOn', 'SingularOff')}
+         'BoootSingular': ('SingularOn', 'SingularOff'),
+         'BoootCorrection': ('CorrectionOn', 'CorrectionOff')}
 TC = '5+0.1'
 COMMON = dict(Threads=1, Hash=16, SearchMode='atomic', LMR='true', BoootLMR='true',
               QuietHistory='true', KillerMoves='false', BlastLMR='false', BlastQ='false')
 
 
 def setting(option, enabled):
-    if option in ('NullMovePruning', 'BoootSingular'):
+    if option in ('NullMovePruning', 'BoootSingular', 'BoootCorrection'):
         return 'on' if enabled else 'off'
     return str(enabled).lower()
 
 
 def common(option):
+    if option == 'BoootCorrection':
+        return dict(common('BoootSingular'), BoootSingular='off')
     if option == 'BoootSingular':
         return dict(common('BoootTTMove'), BoootTTMove='false')
     if option == 'BoootTTMove':
@@ -272,7 +275,12 @@ def main():
         paths['engine'] = ROOT/'build/search_ttmove/release/booot_atomic.exe'
     elif option == 'BoootSingular':
         paths['engine'] = ROOT/'build/search_singular/candidate/booot_atomic.exe'
+    elif option == 'BoootCorrection':
+        paths['engine'] = ROOT/'build/search_correction/candidate/booot_atomic.exe'
+        paths['net'] = ROOT/'nets/gen01_v00.nnue'
     hashes = {k:sha(p) for k,p in paths.items()}
+    if option == 'BoootCorrection' and hashes['engine'] != 'b54b5da22fe94003f5e92204b9f0cf7572040e0aa58c6d967fa3af19bc49a60c':
+        raise ValueError('Expected BoootCorrection candidate')
     if option == 'BoootSingular' and hashes['engine'] != 'c0affe435f11c1f433a12c7b7c581f9896a14ef96ad590e927d958ec7c11c59a':
         raise ValueError('Expected BoootSingular candidate')
     if option == 'BoootTTMove' and hashes['engine'] != '03a5b9abea0d7ea2a5d1ae8bb79448eb1989a5df364b6bf924aa815a01f6e4b3':
@@ -287,7 +295,10 @@ def main():
         raise ValueError('Expected TT-2 release')
     if hashes['book'] != 'd4bdc7ff74ec58bff06ddf6d541e62990d9daf98152c4b574e4fbf1c4305f256':
         raise ValueError('Unexpected opening book')
-    if hashes['net'] != '04b2f8d9d9a902af6634fc5b9d354b21823b960c69d320d9c11ec2dfad22fdc7':
+    if option == 'BoootCorrection':
+        if hashes['net'] != 'd79ee2299cfe36e4414994c40df470a97da780eaab4e5aa31eb505e2e07af31c':
+            raise ValueError('Expected Gen01 v00')
+    elif hashes['net'] != '04b2f8d9d9a902af6634fc5b9d354b21823b960c69d320d9c11ec2dfad22fdc7':
         raise ValueError('Expected v17')
     book = list(games(paths['book']))
     if len(book) != 604 or len({tuple(g.end().board().fen().split()[:4]) for g in book}) != 604:

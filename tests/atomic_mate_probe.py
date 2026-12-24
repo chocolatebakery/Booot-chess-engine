@@ -53,7 +53,8 @@ def lmp_counters(row):
 
 
 MODES = {'NullMovePruning': 'nmp', 'LateMovePruning': 'lmp', 'FutilityPruning': 'fp',
-         'DeltaPruning': 'delta', 'BoootIIR': 'iir', 'BoootSingular': 'singular'}
+         'DeltaPruning': 'delta', 'BoootIIR': 'iir', 'BoootSingular': 'singular',
+         'BoootCorrection': 'correction'}
 
 
 def sample(session, cases, go, enabled, diagnostics, option='MateDistancePruning'):
@@ -129,6 +130,11 @@ def main():
                             if k == 'on':
                                 print(label, k, 'skipped', sum(r[MODES[args.option]]['candidates'] for r in rows.values()),
                                       flush=True)
+                            continue
+                        if args.option == 'BoootCorrection':
+                            if k == 'on':
+                                print(label, k, {f: sum(r['correction'][f] for r in rows.values())
+                                      for f in ('updates', 'hits', 'abs_sum')}, flush=True)
                             continue
                         if args.option == 'BoootSingular':
                             if k == 'on':

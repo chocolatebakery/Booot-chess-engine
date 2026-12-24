@@ -6,7 +6,7 @@ unit uAtomicSearchAdvanced;
 // The simpler uAtomicSearch remains available as a differential reference.
 interface
 
-uses uBoard, uAtomicOutcome, uAtomicNNUE, uAtomicSearch, uAtomicContinuation, uAtomicCaptureHistory;
+uses uBoard, uAtomicOutcome, uAtomicNNUE, uAtomicSearch, uAtomicContinuation, uAtomicCaptureHistory, uAtomicCorrection;
 
 const
   AtomicMoveTableSize = 16384;
@@ -102,7 +102,7 @@ type
     Entries: array of TAtomicMoveEntry;
     Network: PAtomicNetwork; // One immutable evaluator per private table.
     Mask: SizeUInt;
-    Grouped, Reversible, BoootTTMove: boolean;
+    Grouped, Reversible, BoootTTMove, Corrected: boolean;
     Deeper: TAtomicDeeperTT;
     Age: byte; // zero for transient tables
     ReusedEntries, ReusedScores: Int64;
@@ -165,7 +165,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   matePruning: PAtomicMatePruning = nil; rfp: PAtomicRFP = nil;
   nmp: PAtomicNMP = nil; lmp: PAtomicLMP = nil; fp: PAtomicMovePruning = nil;
   delta: PAtomicMovePruning = nil; onRootResearch: TAtomicRootResearch = nil;
-  iir: PAtomicIIR = nil; singular: PAtomicSingular = nil): TAtomicSearchResult;
+  iir: PAtomicIIR = nil; singular: PAtomicSingular = nil;
+  correction: PAtomicCorrection = nil): TAtomicSearchResult;
 
 implementation
 
@@ -205,6 +206,7 @@ begin
     SetLength(Result^.Entries, count);
     Result^.Mask := count - 1;
     Result^.Network := nil;
+    Result^.Corrected := false;
     Result^.Age := 0;
     Result^.ReusedEntries := 0;
     Result^.ReusedScores := 0;
@@ -319,6 +321,7 @@ type
   TAdvancedState = record
     Probe, Exclusion: PAdvancedState;
     Singular: PAtomicSingular;
+    Correction: PAtomicCorrection;
     SingularLeft, OnlyMove: boolean;
     ExcludedPly, ExcludedMove: integer;
     NMP: PAtomicNMP;
@@ -434,6 +437,8 @@ function CompatibleScore(const board: TBoard; const state: TAdvancedState;
   entry: PAtomicMoveEntry): boolean; inline;
 begin
   Result := false;
+  // Corrections start afresh at go. Older moves can still order the search.
+  if state.MoveTable^.Corrected and (entry^.ScoreAge <> state.MoveTable^.Age) then Exit;
   if (entry^.Bound = 0) or (entry^.Key <> board.Key) or
      (entry^.HistoryHash <> ScoreHistoryHash(state, board.Rule50)) or (entry^.Rule50 <> board.Rule50) or
      (entry^.Quiescence <> state.UseQuiescence) or
@@ -695,6 +700,7 @@ begin
   if state.Net <> nil then
     Result := AtomicNNEvaluate(state.Net^, board, state.Accumulators[ply])
   else Result := state.Evaluator(board, state.Context);
+  if state.Correction <> nil then Result := AtomicCorrectEval(board, state.Correction^, Result);
   if Result > AtomicMateScore - AtomicSearchMaxPly - 1 then
     Result := AtomicMateScore - AtomicSearchMaxPly - 1;
   if Result < -AtomicMateScore + AtomicSearchMaxPly + 1 then
@@ -1189,7 +1195,7 @@ begin
   quietImproving := false;
   rfpCandidate := false;
   if not quiescence then hashMove := TableMove(board, state.MoveTable);
-  if (state.UseBoootImproving or state.UseRFP or (state.RFPStats <> nil) or
+  if ((state.Correction <> nil) or state.UseBoootImproving or state.UseRFP or (state.RFPStats <> nil) or
       (state.QuietPruning and (depth >= 2))) and not quiescence then
   begin
     // Match Booot's -infinity sentinel for an ancestor in check. Evaluations
@@ -1515,6 +1521,9 @@ begin
       AtomicBoootUpdateContinuations(state.Continuation^, state.Contexts, ply,
         board, alphaMove, depth, Result - beta, oldQuiet, quietCount,
         state.UseBoootContinuationBonus);
+    if (state.Correction <> nil) and not quiescence and not inCheck then
+      AtomicLearnCorrection(board, state.Correction^, depth, bestMove, Result,
+        state.StaticEvaluations[ply], originalAlpha, beta);
     // Booot Search/FV and HashSave: on fail-low preserve a previous
     // move for this key. StoreScore still writes the upper bound and
     // clears any unrelated move when it replaces a different key.
@@ -1542,7 +1551,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   pv: PAtomicPVTable; blast: PAtomicBlastConfig;
   matePruning: PAtomicMatePruning; rfp: PAtomicRFP; nmp: PAtomicNMP; lmp: PAtomicLMP;
   fp, delta: PAtomicMovePruning; onRootResearch: TAtomicRootResearch;
-  iir: PAtomicIIR; singular: PAtomicSingular): TAtomicSearchResult;
+  iir: PAtomicIIR; singular: PAtomicSingular;
+  correction: PAtomicCorrection): TAtomicSearchResult;
 var scratch: array of TAdvancedState;
     state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
@@ -1566,6 +1576,8 @@ begin
   state.Evaluator := evaluator;
   state.Context := context;
   state.Net := net;
+  // No correction in callbacks, synthetic null or singular exclusion trees.
+  if (net <> nil) and useQuiescence then state.Correction := correction;
   state.Stop := stop;
   state.StopContext := stopContext;
   if matePruning <> nil then
@@ -1664,10 +1676,13 @@ begin
   state.LMRStats := lmrStats;
   // UCI invalidates before freeing the network. Direct callers may also
   // reuse a table across networks, so bind it before the first root lookup.
-  if (moveTable <> nil) and (net <> nil) and (moveTable^.Network <> net) then
+  if (moveTable <> nil) and (net <> nil) and
+     ((moveTable^.Network <> net) or
+      (moveTable^.Corrected <> ((state.Correction <> nil) and state.Correction^.Apply))) then
   begin
     if moveTable^.Network <> nil then AtomicTTClear(moveTable);
     moveTable^.Network := net;
+    moveTable^.Corrected := (state.Correction <> nil) and state.Correction^.Apply;
   end;
   state.MoveTable := moveTable;
   if captureVictimWeight < AtomicCaptureVictimWeightMin then captureVictimWeight := AtomicCaptureVictimWeightMin;

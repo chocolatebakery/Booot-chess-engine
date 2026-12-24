@@ -9,7 +9,7 @@ procedure AtomicUciMain;
 implementation
 
 uses Classes, SysUtils, SyncObjs, uAtomicClock, uBoard, uAtomicBoard, uAtomicOutcome, uAtomicSearch,
-  uAtomicSearchAdvanced, uAtomicNNUE, uAtomicContinuation, uAtomicCaptureHistory, uAtomicOpenBench, uAtomicBlast;
+  uAtomicSearchAdvanced, uAtomicNNUE, uAtomicContinuation, uAtomicCaptureHistory, uAtomicOpenBench, uAtomicBlast, uAtomicCorrection;
 
 const
   StartFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -60,6 +60,8 @@ type
     FMoveTable: PAtomicMoveTable;
     FSession: PSessionTables;
     FPreparedSlots: integer;
+    FCorrectionMode: TAtomicMovePruningMode;
+    FCorrections: array of TAtomicCorrection;
     FQuietHistory: TAtomicQuietHistory;
     FKillerMoves: TAtomicKillerMoves;
     FCounterMoves: TAtomicCounterMoves;
@@ -82,6 +84,7 @@ type
     procedure TraceAttempt(depth, alpha, beta: integer; nodes: Int64;
       const res: TAtomicSearchResult; complete: boolean);
     procedure ReportIteration(depth: integer; nodes: Int64; const res: TAtomicSearchResult);
+    function CorrectionFor(index: integer): PAtomicCorrection;
     procedure ReportStop(nodes: Int64);
     procedure ExecuteParallel;
     function AcquireTable(slot, count: integer): PAtomicMoveTable;
@@ -107,6 +110,7 @@ type
     FDepth: integer;
     FRootAlpha: integer;
     FTable: PAtomicMoveTable;
+    FCorrection: PAtomicCorrection;
     FQuietHistory: PAtomicQuietHistory;
     FKillerMoves: PAtomicKillerMoves;
     FCounterMoves: PAtomicCounterMoves;
@@ -466,8 +470,14 @@ begin
     end;
 end;
 
+function TSearchWorker.CorrectionFor(index: integer): PAtomicCorrection;
+begin
+  Result := nil;
+  if Length(FCorrections) > 0 then Result := @FCorrections[index];
+end;
+
 procedure TSearchWorker.ReportStop(nodes: Int64);
-var i, allocated: integer; bytes, hits, cuts: Int64; table: PAtomicMoveTable;
+var i, allocated: integer; bytes, hits, cuts, updates, magnitude: Int64; table: PAtomicMoveTable;
 begin
   if not FDiagnostics then Exit;
   if (FSession <> nil) and (FMoveTable <> nil) then
@@ -494,6 +504,21 @@ begin
   if FLMP.Mode <> lmOff then ReportMovePruning('lmp', FLMP);
   if FFP.Mode <> lmOff then ReportMovePruning('fp', FFP);
   if FDelta.Mode <> lmOff then ReportMovePruning('delta', FDelta);
+  if Length(FCorrections) > 0 then
+  begin
+    updates := 0;
+    hits := 0;
+    magnitude := 0;
+    for i := 0 to High(FCorrections) do
+    begin
+      Inc(updates, FCorrections[i].Updates);
+      Inc(hits, FCorrections[i].Hits);
+      Inc(magnitude, FCorrections[i].AbsoluteSum);
+    end;
+    SendLine('info string correction mode ' + IntToStr(Ord(FCorrectionMode)) +
+      ' updates ' + IntToStr(updates) + ' hits ' + IntToStr(hits) +
+      ' abs_sum ' + IntToStr(magnitude));
+  end;
   if FSingular.Mode <> lmOff then
     SendLine('info string singular mode ' + IntToStr(Ord(FSingular.Mode)) +
       ' attempts ' + IntToStr(FSingular.Attempts) + ' probe_nodes ' + IntToStr(FSingular.ProbeNodes) +
@@ -582,7 +607,7 @@ begin
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, true, true,
         FTable, FOwner.FCaptureVictimWeight, FRootAlpha, FOwner.FUseLMR, nil,
         FOwner.FUseQuietHistory, FQuietHistory, FOwner.FUseKillerMoves, FKillerMoves,
-        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular)
+        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular, FCorrection)
     else
       FResult := AtomicNNSearchRestricted(FBoard, FDepth, 0, FKeys,
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, @FPV);
@@ -711,7 +736,7 @@ begin
           FNet, ShouldStopParallelSearch, Self, true, [firstMove], true, true,
           FMoveTable, FCaptureVictimWeight, -AtomicMateScore - 1, FUseLMR, nil,
           FUseQuietHistory, @FQuietHistory, FUseKillerMoves, @FKillerMoves, FUseBoootOrdering,
-          rootContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, rootCounter, rootCapture, false, AtomicMateScore + 1, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular)
+          rootContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, rootCounter, rootCapture, false, AtomicMateScore + 1, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular, CorrectionFor(0))
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, 0, FKeys,
           FNet, ShouldStopParallelSearch, Self, true, [firstMove], @FPV);
@@ -759,6 +784,7 @@ begin
             if FUseCaptureHistory then
               if i = 0 then capturePtr := @FCaptureHistory else capturePtr := @captureHistories[i];
             tasks[i] := TParallelSearchTask.Create(Self, depth, bestScore, groups[i], tables[i], historyPtr, killerPtr, continuationPtr, counterPtr, capturePtr);
+            tasks[i].FCorrection := CorrectionFor(i);
             tasks[i].Start;
           end;
         except
@@ -879,10 +905,15 @@ begin
   if FUseCaptureHistory then capturePtr := @FCaptureHistory;
   try
     if FAdvanced and FUseContinuation then AtomicContinuationInit(FContinuation);
+    if (FCorrectionMode <> lmOff) and (FNet <> nil) then
+    begin
+      SetLength(FCorrections, FThreads);
+      for i := 0 to High(FCorrections) do FCorrections[i].Apply := FCorrectionMode = lmOn;
+    end;
   except
     on e: Exception do
     begin
-      SendLine('info string continuation history allocation failed: ' + e.ClassName + ': ' + e.Message);
+      SendLine('info string search history allocation failed: ' + e.ClassName + ': ' + e.Message);
       count := AtomicLegalMoves(FBoard, fallbackMoves);
       for i := 0 to count - 1 do
       begin
@@ -948,7 +979,7 @@ begin
         resultAtDepth := AtomicAdvancedSearch(FBoard, attemptDepth, remaining, FKeys, nil, nil,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
           FCaptureVictimWeight, rootAlpha, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
-          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, FRootResearch, @FIIR, @FSingular)
+          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, FRootResearch, @FIIR, @FSingular, CorrectionFor(0))
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, remaining, FKeys,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, @FPV);
@@ -1218,7 +1249,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     depth: integer; nodes, remaining, incTime, moveTime, timeBudget, depthValue: Int64; startTicks: QWord;
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
     nullMode: TAtomicNMPMode;
-    lateMode, futilityMode, deltaMode, iirMode, singularMode, quietMode: TAtomicMovePruningMode;
+    lateMode, futilityMode, deltaMode, iirMode, singularMode, correctionMode, quietMode: TAtomicMovePruningMode;
     useCounterMoves, diagnostics, persistentTT, matePruning, reverseFutility, boootTime: boolean;
     timePlan: TBoootTimePlan;
     maxMovesToGo: array[White..Black] of Int64;
@@ -1248,6 +1279,7 @@ begin
   deltaMode := lmOff;
   iirMode := lmOff;
   singularMode := lmOff;
+  correctionMode := lmOff;
   words := TStringList.Create;
   worker := nil;
   advanced := true;
@@ -1304,6 +1336,7 @@ begin
         SendLine('option name LMR type check default true');
         SendLine('option name BoootLMR type check default true');
         SendLine('option name BoootImproving type check default false');
+        SendLine('option name BoootCorrection type combo default off var off var audit var on');
         SendLine('option name BoootSingular type combo default off var off var audit var on');
         SendLine('option name BoootIIR type combo default off var off var audit var on');
         SendLine('option name DeltaPruning type combo default off var off var audit var on');
@@ -1359,6 +1392,7 @@ begin
       end
       else if (words[0] = 'setoption') and (words.Count = 5) and
               (words[1] = 'name') and ((LowerCase(words[2]) = 'nullmovepruning') or
+              (LowerCase(words[2]) = 'boootcorrection') or
               (LowerCase(words[2]) = 'boootsingular') or
               (LowerCase(words[2]) = 'boootiir') or (LowerCase(words[2]) = 'latemovepruning') or
               (LowerCase(words[2]) = 'deltapruning') or (LowerCase(words[2]) = 'futilitypruning')) and
@@ -1371,6 +1405,7 @@ begin
         else if LowerCase(words[4]) = 'audit' then quietMode := lmAudit
         else quietMode := lmOff;
         if LowerCase(words[2]) = 'latemovepruning' then lateMode := quietMode
+        else if LowerCase(words[2]) = 'boootcorrection' then correctionMode := quietMode
         else if LowerCase(words[2]) = 'boootsingular' then singularMode := quietMode
         else if LowerCase(words[2]) = 'boootiir' then iirMode := quietMode
         else if LowerCase(words[2]) = 'deltapruning' then deltaMode := quietMode
@@ -1745,6 +1780,7 @@ begin
           worker.FDelta.Mode := deltaMode;
           worker.FIIR.Mode := iirMode;
           worker.FSingular.Mode := singularMode;
+          worker.FCorrectionMode := correctionMode;
         end;
         worker.FRFP.Enabled := reverseFutility and advanced;
         worker.FRFP.Measure := diagnostics and advanced;
