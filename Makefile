@@ -1,6 +1,11 @@
-# OpenBench's generic DATAGEN role. The playing engine has not yet been onboarded.
+# Public play workers supply EVALFILE at build time. DATAGEN loads it at run time.
 FPC ?= fpc
-EXE ?= booot_openbench_datagen
+ifeq ($(OS),Windows_NT)
+PYTHON ?= python
+else
+PYTHON ?= python3
+endif
+EXE ?= $(if $(filter 1,$(OPENBENCH_DATAGEN)),booot_openbench_datagen,booot_atomic)
 
 # Free Pascal may not search the GCC runtime directory on Linux. Keep the
 # Windows build unchanged and add the directory only when GCC provides it.
@@ -14,7 +19,12 @@ endif
 .PHONY: all
 all:
 ifeq ($(OPENBENCH_DATAGEN),1)
-	$(FPC) $(FPC_PLATFORM_FLAGS) -Mdelphi -Rintel -O2 -o"$(EXE)" booot_atomic.dpr
+	$(FPC) $(FPC_PLATFORM_FLAGS) -B -Mdelphi -Rintel -O2 -o"$(EXE)" booot_atomic.dpr
 else
-	$(error Only the OpenBench DATAGEN role is currently supported)
+ifneq ($(strip $(EVALFILE)),)
+	$(PYTHON) embed_nnue.py "$(EVALFILE)"
+	$(FPC) $(FPC_PLATFORM_FLAGS) -B -Mdelphi -Rintel -O2 -dBOOOT_EMBEDDED_NNUE -o"$(EXE)" booot_atomic.dpr
+else
+	$(error OpenBench play requires EVALFILE. Use OPENBENCH_DATAGEN=1 for generic DATAGEN)
+endif
 endif

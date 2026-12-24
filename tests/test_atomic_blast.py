@@ -1,9 +1,10 @@
-"""UCI regressions for the three opt-in Atomic search experiments (v17)."""
+"""UCI regressions for the three opt-in Atomic search experiments."""
+import hashlib
 import os
 import unittest
 
 from atomic_blast_profile import measure
-from atomic_pv_probe import START, iterations
+from atomic_pv_probe import NET, START, iterations
 from test_atomic_pv import replay
 
 ENGINE = os.environ.get('BOOOT_TEST_ENGINE')
@@ -49,11 +50,16 @@ class BlastSearch(unittest.TestCase):
         old, before = measure(ENGINE, BEFORE, go, ('BlastWin',))
         new, after = measure(ENGINE, BEFORE, go, ('BlastWin', 'BlastQ'))
         self.assertEqual(replay(BEFORE, old), [['f3g5']])
-        self.assertEqual(replay(BEFORE, new), [['f3g5', 'f7f6']])
+        # Gen01 advances two squares. Keep exact PV checks for both nets.
+        gen01 = hashlib.sha256(NET.read_bytes()).hexdigest() == (
+            'd79ee2299cfe36e4414994c40df470a97da780eaab4e5aa31eb505e2e07af31c')
+        defence = 'f7f5' if gen01 else 'f7f6'
+        self.assertEqual(replay(BEFORE, new), [['f3g5', defence]])
         self.assertEqual(after['qdefences'], 1)
         self.assertGreater(after['qnodes'], before['qnodes'])
-        row, _ = measure(ENGINE, THREAT, 'go depth 1 searchmoves f7f6', ALL)
-        self.assertEqual(list(iterations(row))[-1][1], 'cp')
+        for move in ('f7f6', 'f7f5'):
+            row, _ = measure(ENGINE, THREAT, 'go depth 1 searchmoves ' + move, ALL)
+            self.assertEqual(list(iterations(row))[-1][1], 'cp')
 
     def test_observe_then_protect_lmr_threats(self):
         off, measured = measure(ENGINE, START, 'go depth 5', ())

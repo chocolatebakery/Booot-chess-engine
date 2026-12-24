@@ -1716,6 +1716,19 @@ begin
   end;
 end;
 
+{$IFDEF BOOOT_EMBEDDED_NNUE}
+{$I booot_embedded.inc}
+{$ENDIF}
+
+procedure LoadInternalNetwork(var net: TAtomicNetwork);
+begin
+  {$IFDEF BOOOT_EMBEDDED_NNUE}
+  net := EmbeddedNet;
+  {$ELSE}
+  AtomicNNRandom(NNDefaultSeed, net);
+  {$ENDIF}
+end;
+
 procedure AtomicUciMain;
 var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearchWorker;
     depth: integer; nodes, remaining, incTime, moveTime, timeBudget, depthValue: Int64; startTicks: QWord;
@@ -1787,7 +1800,7 @@ begin
   hashMB := AtomicDefaultHashMB;
   captureVictimWeight := AtomicCaptureVictimWeightDefault;
   New(net);
-  AtomicNNRandom(NNDefaultSeed, net^);
+  LoadInternalNetwork(net^);
   try
     FillChar(board, SizeOf(board), 0);
     SetBoard(StartFen, board);
@@ -1851,6 +1864,9 @@ begin
         SendLine('option name BoootContinuationUpdates type check default false');
         SendLine('option name ContinuationBonus type combo default atomic var atomic var booot');
         SendLine('option name EvalFile type string default <internal>');
+        {$IFDEF BOOOT_EMBEDDED_NNUE}
+        SendLine('info string NNUE internal SHA256 ' + EmbeddedDigest);
+        {$ENDIF}
         SendLine('option name SearchMode type combo default atomic var atomic var reference');
         SendLine('option name CaptureVictimWeight type spin default 0 min -200 max 200');
         SendLine('uciok');
@@ -2162,10 +2178,14 @@ begin
           New(newNet);
           if (filename = '<internal>') or (filename = 'internal') then
           begin
-            AtomicNNRandom(NNDefaultSeed, newNet^);
+            LoadInternalNetwork(newNet^);
             Dispose(net);
             net := newNet;
+            {$IFDEF BOOOT_EMBEDDED_NNUE}
+            SendLine('info string NNUE internal SHA256 ' + EmbeddedDigest);
+            {$ELSE}
             SendLine('info string NNUE internal seed ' + IntToStr(NNDefaultSeed));
+            {$ENDIF}
           end
           else if AtomicNNLoad(filename, newNet^, error) then
           begin
