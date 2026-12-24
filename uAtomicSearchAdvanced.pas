@@ -6,7 +6,7 @@ unit uAtomicSearchAdvanced;
 // The simpler uAtomicSearch remains available as a differential reference.
 interface
 
-uses uBoard, uAtomicOutcome, uAtomicNNUE, uAtomicSearch, uAtomicContinuation, uAtomicCaptureHistory, uAtomicCorrection;
+uses uBoard, uAtomicOutcome, uAtomicNNUE, uAtomicSearch, uAtomicContinuation, uAtomicCaptureHistory, uAtomicCorrection, uAtomicRootBalance;
 
 const
   AtomicMoveTableSize = 16384;
@@ -178,7 +178,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   nmp: PAtomicNMP = nil; lmp: PAtomicLMP = nil; fp: PAtomicMovePruning = nil;
   delta: PAtomicMovePruning = nil; onRootResearch: TAtomicRootResearch = nil;
   iir: PAtomicIIR = nil; singular: PAtomicSingular = nil;
-  correction: PAtomicCorrection = nil; probCut: PAtomicProbCut = nil): TAtomicSearchResult;
+  correction: PAtomicCorrection = nil; probCut: PAtomicProbCut = nil;
+  rootCosts: PAtomicRootCosts = nil): TAtomicSearchResult;
 
 implementation
 
@@ -1688,15 +1689,17 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   matePruning: PAtomicMatePruning; rfp: PAtomicRFP; nmp: PAtomicNMP; lmp: PAtomicLMP;
   fp, delta: PAtomicMovePruning; onRootResearch: TAtomicRootResearch;
   iir: PAtomicIIR; singular: PAtomicSingular;
-  correction: PAtomicCorrection; probCut: PAtomicProbCut): TAtomicSearchResult;
+  correction: PAtomicCorrection; probCut: PAtomicProbCut;
+  rootCosts: PAtomicRootCosts): TAtomicSearchResult;
 var scratch: array of TAdvancedState;
     state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
-    repetitionKey: Int64;
+    repetitionKey, beforeMove: Int64;
     undo: TAtomicUndo; allowed, needNull, needExclusion, needProbCut, applyProbCut: boolean;
 begin
   FillChar(Result, SizeOf(Result), 0);
   FillChar(state, SizeOf(state), 0);
+  if rootCosts <> nil then rootCosts^ := nil;
   state.PV := pv;
   if blast <> nil then
   begin
@@ -1905,8 +1908,10 @@ begin
   searched := 0;
   alphaMove := 0;
   captureCount := 0;
+  if rootCosts <> nil then SetLength(rootCosts^, count);
   for i := 0 to count - 1 do
   begin
+    if rootCosts <> nil then beforeMove := state.Nodes;
     if (state.Continuation <> nil) or (state.CounterMoves <> nil) then
       AtomicRecordMoveContext(state.Contexts[0], board, moves[i].move,
         AtomicInCheck(board.SideToMove, board));
@@ -1929,6 +1934,12 @@ begin
     else value := -Search(board, depth - 1, 1, -rootBeta, -alpha, state, false);
     AtomicUnmakeMove(board, undo);
     if state.Aborted then Break;
+    // Include a full PVS re-search in the price of this root move.
+    if rootCosts <> nil then
+    begin
+      rootCosts^[searched].Move := moves[i].move;
+      rootCosts^[searched].Nodes := state.Nodes - beforeMove;
+    end;
     Inc(searched);
     if value > Result.Score then begin Result.Move := moves[i].move; Result.Score := value; end;
     if value > alpha then
@@ -1946,6 +1957,8 @@ begin
       Inc(captureCount);
     end;
   end;
+  if rootCosts <> nil then
+    if state.Aborted then rootCosts^ := nil else SetLength(rootCosts^, searched);
   Result.Nodes := state.Nodes;
   Result.Complete := not state.Aborted;
   if Result.Complete and (pv <> nil) and (Result.Score > rootAlpha) and (Result.Score < rootBeta) then

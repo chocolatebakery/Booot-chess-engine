@@ -9,7 +9,7 @@ procedure AtomicUciMain;
 implementation
 
 uses Classes, SysUtils, SyncObjs, uAtomicClock, uBoard, uAtomicBoard, uAtomicOutcome, uAtomicSearch,
-  uAtomicSearchAdvanced, uAtomicNNUE, uAtomicContinuation, uAtomicCaptureHistory, uAtomicOpenBench, uAtomicBlast, uAtomicCorrection;
+  uAtomicSearchAdvanced, uAtomicNNUE, uAtomicContinuation, uAtomicCaptureHistory, uAtomicOpenBench, uAtomicBlast, uAtomicCorrection, uAtomicRootBalance;
 
 const
   StartFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -73,7 +73,7 @@ type
     FHashMB: integer;
     FParallelNodes: Int64;
     FPV: TAtomicPVTable;
-    FDiagnostics, FWorkerPool: boolean;
+    FDiagnostics, FWorkerPool, FRootBalance: boolean;
     FStartTicks, FAttemptTicks: QWord;
     FStartedDepth, FCompletedDepth, FSelDepth: integer;
     FCompletedNodes: Int64;
@@ -110,6 +110,7 @@ type
     FMoves: TMoves;
     FDepth: integer;
     FRootAlpha: integer;
+    FCosts: TAtomicRootCosts;
     FTable: PAtomicMoveTable;
     FCorrection: PAtomicCorrection;
     FQuietHistory: PAtomicQuietHistory;
@@ -697,14 +698,17 @@ begin
 end;
 
 procedure TParallelSearchTask.RunGroup;
+var costs: PAtomicRootCosts;
 begin
+  costs := nil;
+  if FOwner.FRootBalance then costs := @FCosts;
   try
     if FOwner.FAdvanced then
       FResult := AtomicAdvancedSearch(FBoard, FDepth, 0, FKeys, nil, nil,
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, true, true,
         FTable, FOwner.FCaptureVictimWeight, FRootAlpha, FOwner.FUseLMR, nil,
         FOwner.FUseQuietHistory, FQuietHistory, FOwner.FUseKillerMoves, FKillerMoves,
-        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular, FCorrection, @FProbCut)
+        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular, FCorrection, @FProbCut, costs)
     else
       FResult := AtomicNNSearchRestricted(FBoard, FDepth, 0, FKeys,
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, @FPV);
@@ -730,7 +734,35 @@ var rootMoves: TMoveList; count, i, j, kept, workerCount, depth, bestMove,
     resultAtDepth: TAtomicSearchResult; totalNodes: Int64;
     serialTicks, launchTicks, waitTicks, releaseTicks, spreadTicks,
     workTicks, idleTicks, t0, t1, firstEnd, lastEnd: QWord;
-    created, batches: integer;
+    created, batches, balanced, migrations, samples: integer;
+    plan: TAtomicRootPlan; byCost, shifted: boolean;
+    firstNodes, largest, groupNodes, sumLargest, sumGroups: Int64;
+
+  procedure SaveCost(move, slot: integer; nodes: Int64);
+  var idx: integer;
+  begin
+    // Compare the entire encoding, including underpromotions on one square.
+    for idx := 0 to count - 1 do
+      if rootMoves[idx].move = move then
+      begin
+        plan[idx].Nodes := nodes;
+        plan[idx].Slot := slot;
+        Exit;
+      end;
+  end;
+
+  procedure RememberIteration;
+  var slot, k: integer;
+  begin
+    // No worker is writing after JoinGroup. Only a completed iteration
+    // can replace the estimates. Missing moves force a round-robin fallback.
+    FillChar(plan, SizeOf(plan), 0);
+    SaveCost(firstMove, -1, firstNodes);
+    for slot := 0 to workerCount - 1 do
+      for k := 0 to High(tasks[slot].FCosts) do
+        with tasks[slot].FCosts[k] do SaveCost(Move, slot, Nodes);
+    Inc(samples);
+  end;
 
   procedure ReleaseTasks;
   var slot: integer; start: QWord;
@@ -764,6 +796,11 @@ begin
   idleTicks := 0;
   created := 0;
   batches := 0;
+  balanced := 0;
+  migrations := 0;
+  samples := 0;
+  sumLargest := 0;
+  sumGroups := 0;
   bestMove := 0;
   totalNodes := 0;
   outcome := AtomicOutcomeWithLegalMoves(FBoard, true, FKeys, rootMoves, count);
@@ -821,6 +858,7 @@ begin
   bestMove := rootMoves[0].move;
   workerCount := FThreads;
   if workerCount > count - 1 then workerCount := count - 1;
+  FRootBalance := FRootBalance and FAdvanced and (workerCount >= 2);
   SetLength(groups, workerCount);
   SetLength(tables, workerCount);
   SetLength(tasks, workerCount);
@@ -887,11 +925,21 @@ begin
       // best move with the same +/-10 window before starting the groups.
       if (FTimePlan.NormalMS > 0) and (depth > 5) and
          (Abs(bestScore - FClockScore) >= 10) then UseReserve('parallel-score');
+      firstNodes := resultAtDepth.Nodes;
+      // As for aspiration, keep the short opening iterations unmodified.
+      byCost := FRootBalance and (depth >= 6) and (samples > 0) and
+        AtomicAssignGroups(rootMoves, count, firstMove, workerCount, plan, shifted);
+      if byCost then
+      begin
+        Inc(balanced);
+        if shifted then Inc(migrations);
+      end;
       for i := 0 to workerCount - 1 do SetLength(groups[i], 0);
       j := 0;
       for i := 0 to count - 1 do
       begin
         if rootMoves[i].move = firstMove then Continue;
+        if byCost then j := plan[i].Slot;
         kept := Length(groups[j]);
         SetLength(groups[j], kept + 1);
         groups[j][kept] := rootMoves[i].move;
@@ -952,9 +1000,16 @@ begin
           for i := 0 to workerCount - 1 do Inc(idleTicks, lastEnd - tasks[i].FWorkEnd);
         end;
         complete := true;
+        largest := 0;
+        groupNodes := 0;
         for i := 0 to workerCount - 1 do
         begin
           Inc(totalNodes, tasks[i].FResult.Nodes);
+          if FDiagnostics then
+          begin
+            Inc(groupNodes, tasks[i].FResult.Nodes);
+            if tasks[i].FResult.Nodes > largest then largest := tasks[i].FResult.Nodes;
+          end;
           if FLMP.Mode <> lmOff then MergeMovePruning(FLMP, tasks[i].FLMP);
           if FFP.Mode <> lmOff then MergeMovePruning(FFP, tasks[i].FFP);
           if FDelta.Mode <> lmOff then MergeMovePruning(FDelta, tasks[i].FDelta);
@@ -1002,6 +1057,12 @@ begin
             resultAtDepth := tasks[i].FResult;
           end;
         end;
+        if complete then
+        begin
+          if FRootBalance then RememberIteration;
+          Inc(sumGroups, groupNodes);
+          Inc(sumLargest, largest);
+        end;
       finally
         if not FWorkerPool then ReleaseTasks;
       end;
@@ -1023,6 +1084,10 @@ begin
     on e: Exception do SendLine('info string parallel search failed: ' + e.ClassName + ': ' + e.Message);
   end;
   if FNodeLimit > 0 then totalNodes := InterlockedCompareExchange64(FParallelNodes, 0, 0);
+  if FDiagnostics and FAdvanced then
+    SendLine('info string rootbalance enabled ' + IntToStr(Ord(FRootBalance)) +
+      ' samples ' + IntToStr(samples) + ' planned ' + IntToStr(balanced) + ' shifted ' + IntToStr(migrations) +
+      ' groups ' + IntToStr(sumGroups) + ' largest ' + IntToStr(sumLargest));
   // Wall intervals overlap worker execution. idle is summed across workers.
   if FDiagnostics then
     SendLine('info string parallel pool ' + IntToStr(Ord(FWorkerPool)) +
@@ -1410,7 +1475,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
     nullMode: TAtomicNMPMode;
     lateMode, futilityMode, deltaMode, iirMode, singularMode, correctionMode, probCutMode, quietMode: TAtomicMovePruningMode;
-    useCounterMoves, diagnostics, persistentTT, workerPool, matePruning, reverseFutility, boootTime: boolean;
+    useCounterMoves, diagnostics, persistentTT, workerPool, rootBalance, matePruning, reverseFutility, boootTime: boolean;
     timePlan: TBoootTimePlan;
     maxMovesToGo: array[White..Black] of Int64;
     session: TSessionTables;
@@ -1432,6 +1497,7 @@ begin
   FillChar(session, SizeOf(session), 0);
   persistentTT := false;
   workerPool := false;
+  rootBalance := false;
   matePruning := false;
   reverseFutility := false;
   nullMode := nmOff;
@@ -1511,6 +1577,7 @@ begin
         SendLine('option name BlastWin type check default false');
         SendLine('option name BlastLMR type check default false');
         SendLine('option name BlastQ type check default false');
+        SendLine('option name BoootRootBalance type check default false');
         SendLine('option name BoootWorkerPool type check default false');
         SendLine('option name PersistentTT type check default false');
         SendLine('option name Clear Hash type button');
@@ -1544,6 +1611,7 @@ begin
               (LowerCase(words[3]) = 'hash') then InvalidateTables
       else if (words[0] = 'setoption') and (words.Count = 5) and
               (words[1] = 'name') and ((LowerCase(words[2]) = 'persistenttt') or
+              (LowerCase(words[2]) = 'boootrootbalance') or
               (LowerCase(words[2]) = 'boootworkerpool') or
               (LowerCase(words[2]) = 'matedistancepruning') or
               (LowerCase(words[2]) = 'reversefutility')) and
@@ -1552,6 +1620,7 @@ begin
       begin
         InvalidateTables;
         if LowerCase(words[2]) = 'persistenttt' then persistentTT := LowerCase(words[4]) = 'true'
+        else if LowerCase(words[2]) = 'boootrootbalance' then rootBalance := LowerCase(words[4]) = 'true'
         else if LowerCase(words[2]) = 'boootworkerpool' then workerPool := LowerCase(words[4]) = 'true'
         else if LowerCase(words[2]) = 'matedistancepruning' then matePruning := LowerCase(words[4]) = 'true'
         else reverseFutility := LowerCase(words[4]) = 'true';
@@ -1937,6 +2006,7 @@ begin
         worker.FBoootTTMove := boootTTMove and advanced;
         worker.FDiagnostics := diagnostics;
         worker.FWorkerPool := workerPool;
+        worker.FRootBalance := rootBalance;
         if advanced then worker.FBlast.Options := blastOptions;
         worker.FBlast.Measure := diagnostics and advanced;
         worker.FMatePruning.Enabled := matePruning and advanced;
