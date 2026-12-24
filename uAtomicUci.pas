@@ -24,6 +24,7 @@ type
   // and each parallel task gets a distinct slot until it has joined.
   TSessionTables = record
     Count: integer;
+    SlotBudget: QWord;
     Slots: array[0..AtomicMaxSearchThreads - 1] of PAtomicMoveTable;
   end;
   PSessionTables = ^TSessionTables;
@@ -72,7 +73,9 @@ type
     FThreads: integer;
     FHashMB: integer;
     FParallelNodes: Int64;
-    FBoootSMP: boolean;
+    FBoootSMP, FUseSharedTT: boolean;
+    FSharedTT: TAtomicSharedTT;
+    FSharedBudget, FPrivateBytes: QWord;
     FSMPMain: TSearchWorker;
     FHelpers: array of TSearchWorker;
     FSMP: TSMPContext;
@@ -265,18 +268,19 @@ function TSearchWorker.AcquireTable(slot, count: integer): PAtomicMoveTable;
 var bytes: QWord;
 begin
   Result := nil;
+  bytes := (QWord(FHashMB) * 1024 * 1024 - FSharedBudget) div QWord(count);
   if FSession <> nil then
   begin
     // Root restrictions can change the number of groups even at fixed Threads.
     // Repartition before launching any tasks, keeping Hash a total budget.
-    if FSession^.Count <> count then
+    if (FSession^.Count <> count) or (FSession^.SlotBudget <> bytes) then
     begin
       ReleaseTables(FSession^);
       FSession^.Count := count;
+      FSession^.SlotBudget := bytes;
     end;
     Result := FSession^.Slots[slot];
   end;
-  bytes := QWord(FHashMB) * 1024 * 1024 div QWord(count);
   if Result = nil then
   try
     Result := AtomicTTCreateBytes(bytes, FUseGroupedTT, FUseReversibleTT, FDeeperTT, FBoootTTMove);
@@ -284,6 +288,7 @@ begin
     on e: EOutOfMemory do
       SendLine('info string Hash allocation failed; continuing without this table');
   end;
+  if Result <> nil then Inc(FPrivateBytes, QWord(Length(Result^.Entries)) * SizeOf(TAtomicMoveEntry));
   if FSession <> nil then
   begin
     // A time limit may interrupt allocation before all slots are visited.
@@ -1174,7 +1179,8 @@ end;
 
 procedure TSearchWorker.ExecuteSMP(fallback, count: integer);
 var i, started, bestMove: integer; w, winner: TSearchWorker;
-    total, completed, hits, writes: Int64;
+    total, completed, hits, writes, probes, stores, cuts: Int64;
+    sharedBytes: QWord;
 begin
   if count > FThreads then count := FThreads;
   started := 0;
@@ -1183,6 +1189,10 @@ begin
   completed := 0;
   hits := 0;
   writes := 0;
+  probes := 0;
+  stores := 0;
+  cuts := 0;
+  sharedBytes := 0;
   winner := Self;
   FSMPMain := Self;
   try
@@ -1190,6 +1200,8 @@ begin
       SetLength(FHelpers, count);
       FHelpers[0] := Self;
       FSMP.Hints := TSMPHints.Create;
+      if FUseSharedTT and (count > 1) and (FNet <> nil) and (FCorrectionMode <> lmOn) then
+        FSharedBudget := QWord(FHashMB) * 1024 * 1024 div 8;
       if not ShouldStop then FMoveTable := AcquireTable(0, count);
       // Allocate before starting helpers. Partition changes can free tables.
       for i := 1 to count - 1 do
@@ -1197,6 +1209,16 @@ begin
         if ShouldStop then Break;
         FHelpers[i] := NewHelper(i);
         FHelpers[i].FMoveTable := AcquireTable(i, count);
+      end;
+      // The old partition has been released before allocating the shared
+      // part. It belongs to this go only, even when PersistentTT is enabled.
+      if (FSharedBudget <> 0) and not ShouldStop then
+      try
+        FSharedTT := TAtomicSharedTT.Create(FSharedBudget, FNet);
+        sharedBytes := FSharedTT.CapacityBytes;
+        for i := 1 to count - 1 do FHelpers[i].FSharedTT := FSharedTT;
+      except
+        on EOutOfMemory do SendLine('info string shared TT unavailable, using private tables');
       end;
       try
         for i := 1 to count - 1 do
@@ -1219,6 +1241,9 @@ begin
         Inc(completed, w.FCompletedNodes);
         Inc(hits, w.FSMP.Hits);
         Inc(writes, w.FSMP.Writes);
+        Inc(probes, w.FSMP.ScoreProbes);
+        Inc(stores, w.FSMP.ScoreWrites);
+        Inc(cuts, w.FSMP.ScoreCuts);
         if w.FStartedDepth > FStartedDepth then FStartedDepth := w.FStartedDepth;
         if w.FSMPError <> '' then
         begin
@@ -1247,6 +1272,10 @@ begin
         FSelDepth := winner.FStableSel;
         ReportIteration(winner.FCompletedDepth, completed, winner.FStable);
       end;
+      if FDiagnostics and FUseSharedTT then
+        SendLine('info string sharedtt private ' + IntToStr(FPrivateBytes) +
+          ' shared ' + IntToStr(sharedBytes) + ' probes ' + IntToStr(probes) +
+          ' stores ' + IntToStr(stores) + ' cuts ' + IntToStr(cuts));
       if FDiagnostics then
         SendLine('info string smp workers ' + IntToStr(started + 1) +
           ' winner ' + IntToStr(winner.FSMP.Index) + ' depth ' + IntToStr(FCompletedDepth) +
@@ -1261,6 +1290,7 @@ begin
   finally
     for i := 1 to High(FHelpers) do FHelpers[i].Free;
     SetLength(FHelpers, 0);
+    FreeAndNil(FSharedTT);
     FSMP.Hints.Free;
     FSMP.Hints := nil;
     FSMPMain := nil;
@@ -1399,7 +1429,7 @@ begin
         resultAtDepth := AtomicAdvancedSearch(FBoard, attemptDepth, remaining, FKeys, nil, nil,
           FNet, stopTest, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
           FCaptureVictimWeight, rootAlpha, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
-          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, FRootResearch, @FIIR, @FSingular, CorrectionFor(0), @FProbCut, nil, smp)
+          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, FRootResearch, @FIIR, @FSingular, CorrectionFor(0), @FProbCut, nil, smp, FSharedTT)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, remaining, FKeys,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, @FPV);
@@ -1692,7 +1722,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
     nullMode: TAtomicNMPMode;
     lateMode, futilityMode, deltaMode, iirMode, singularMode, correctionMode, probCutMode, quietMode: TAtomicMovePruningMode;
-    useCounterMoves, diagnostics, persistentTT, workerPool, rootBalance, boootSMP, matePruning, reverseFutility, boootTime: boolean;
+    useCounterMoves, diagnostics, persistentTT, workerPool, rootBalance, boootSMP, boootSharedTT, matePruning, reverseFutility, boootTime: boolean;
     timePlan: TBoootTimePlan;
     maxMovesToGo: array[White..Black] of Int64;
     session: TSessionTables;
@@ -1716,6 +1746,7 @@ begin
   workerPool := false;
   rootBalance := false;
   boootSMP := false;
+  boootSharedTT := false;
   matePruning := false;
   reverseFutility := false;
   nullMode := nmOff;
@@ -1796,6 +1827,7 @@ begin
         SendLine('option name BlastLMR type check default false');
         SendLine('option name BlastQ type check default false');
         SendLine('option name BoootSMP type check default false');
+        SendLine('option name BoootSharedTT type check default false');
         SendLine('option name BoootRootBalance type check default false');
         SendLine('option name BoootWorkerPool type check default false');
         SendLine('option name PersistentTT type check default false');
@@ -1831,6 +1863,7 @@ begin
       else if (words[0] = 'setoption') and (words.Count = 5) and
               (words[1] = 'name') and ((LowerCase(words[2]) = 'persistenttt') or
               (LowerCase(words[2]) = 'boootsmp') or
+              (LowerCase(words[2]) = 'boootsharedtt') or
               (LowerCase(words[2]) = 'boootrootbalance') or
               (LowerCase(words[2]) = 'boootworkerpool') or
               (LowerCase(words[2]) = 'matedistancepruning') or
@@ -1840,6 +1873,7 @@ begin
       begin
         InvalidateTables;
         if LowerCase(words[2]) = 'persistenttt' then persistentTT := LowerCase(words[4]) = 'true'
+        else if LowerCase(words[2]) = 'boootsharedtt' then boootSharedTT := LowerCase(words[4]) = 'true'
         else if LowerCase(words[2]) = 'boootsmp' then boootSMP := LowerCase(words[4]) = 'true'
         else if LowerCase(words[2]) = 'boootrootbalance' then rootBalance := LowerCase(words[4]) = 'true'
         else if LowerCase(words[2]) = 'boootworkerpool' then workerPool := LowerCase(words[4]) = 'true'
@@ -2229,6 +2263,7 @@ begin
         worker.FWorkerPool := workerPool;
         worker.FRootBalance := rootBalance;
         worker.FBoootSMP := boootSMP and advanced and (searchThreads > 1);
+        worker.FUseSharedTT := boootSharedTT and worker.FBoootSMP;
         if advanced then worker.FBlast.Options := blastOptions;
         worker.FBlast.Measure := diagnostics and advanced;
         worker.FMatePruning.Enabled := matePruning and advanced;

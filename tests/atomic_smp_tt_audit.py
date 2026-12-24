@@ -58,9 +58,8 @@ function ShadowSample(id: integer): string;
 implementation
 '''),
             ('function ProbeScore(', pascal + '\nfunction ProbeScore('),
-            ('  else entry^.Bound := 1;\nend;', '''  else entry^.Bound := 1;
-  PublishShadow(state, entry^);
-end;'''),
+            ('  else entry^.Bound := 1;', '''  else entry^.Bound := 1;
+  PublishShadow(state, entry^);'''),
             ('    probCandidate: boolean;', '    probCandidate: boolean; mark: TShadowMark;'),
             ('  if ProbeScore(board, depth, ply, alpha, beta, state, value) then Exit(value);',
              '''  if ProbeScore(board, depth, ply, alpha, beta, state, value) then Exit(value);

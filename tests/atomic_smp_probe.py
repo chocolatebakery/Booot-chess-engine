@@ -39,6 +39,8 @@ def main():
     parser.add_argument('--depth', type=int, default=7)
     parser.add_argument('--rounds', type=int, default=2)
     parser.add_argument('--movetime', type=int, help='fixed ms instead of fixed depth')
+    parser.add_argument('--shared', action='store_true',
+                        help='compare split, SMP and SMP with shallow score sharing at six threads')
     args = parser.parse_args()
     if not 1 <= args.depth <= 64 or args.rounds < 1:
         parser.error('depth must be 1..64 and rounds positive')
@@ -49,6 +51,9 @@ def main():
     del cases['game_44']  # early mate in split-root search
     settings = dict(Hash=16, PersistentTT='false', BoootProbCut='off')
     modes = {'serial': (1, 'false'), 'split': (6, 'false'), 'smp': (6, 'true')}
+    if args.shared:
+        del modes['serial']
+        modes['shared'] = (6, 'true')
     args.out.mkdir(parents=True)
     manifest = dict(engine=sha(args.engine), net=sha(NET), cases=cases, settings=settings,
                     go=go, rounds=args.rounds, modes=modes)
@@ -56,8 +61,11 @@ def main():
     times = {key: [] for key in modes}
     session = Session(args.engine)
     try:
-        if 'option name BoootSMP type check default false' not in session.setup():
+        options = session.setup()
+        if 'option name BoootSMP type check default false' not in options:
             raise ValueError('missing BoootSMP')
+        if args.shared and 'option name BoootSharedTT type check default false' not in options:
+            raise ValueError('missing BoootSharedTT')
         for key, value in settings.items():
             session.send(f'setoption name {key} value {value}')
         for i in range(-1, args.rounds + 1):
@@ -67,14 +75,22 @@ def main():
                 threads, enabled = modes[mode]
                 session.send(f'setoption name Threads value {threads}')
                 session.send(f'setoption name BoootSMP value {enabled}')
+                if args.shared:
+                    session.send('setoption name BoootSharedTT value ' + str(mode == 'shared').lower())
                 rows = {}
                 for name, pos in cases.items():
                     row = session.search(pos, 'go depth 5' if i < 0 else go)
                     if not row['trace'] or (i >= 0 and not args.movetime
                                             and row['trace'][-1][0] != args.depth):
                         raise ValueError((mode, name, row))
-                    if profile and mode == 'smp':
+                    if profile and enabled == 'true':
                         row['smp'] = audit(row)
+                        if mode == 'shared':
+                            stat = fields(row, 'info string sharedtt ')
+                            if (not stat['shared'] or stat['cuts'] > stat['probes']
+                                    or stat['private'] + stat['shared'] > settings['Hash'] * 1024**2):
+                                raise ValueError((name, stat))
+                            row['shared'] = stat
                     rows[name] = row
                     if i < 0 and len(rows) == 2:
                         break
@@ -89,7 +105,9 @@ def main():
                     print(mode, 'median ms', round(statistics.median(times[mode]), 1),
                           'profile nodes', total, 'profile depth',
                           round(statistics.mean(r['trace'][-1][0] for r in rows.values()), 2))
-                    if mode == 'smp':
+                    if mode == 'shared':
+                        print('foreign cuts', sum(r['shared']['cuts'] for r in rows.values()))
+                    if enabled == 'true':
                         print('helper wins', sum(r['smp']['winner'] != 0 for r in rows.values()),
                               'hits', sum(r['smp']['hits'] for r in rows.values()))
     finally:

@@ -15,7 +15,7 @@ type
     Move, Depth, Writer: integer;
   end;
 
-  // One per go. No bound, score or history crosses a worker boundary.
+  // Move hints are independent of the optional shallow score table.
   TSMPHints = class
   private
     FLock: TCriticalSection;
@@ -31,6 +31,7 @@ type
     Hints: TSMPHints;
     Index: integer;
     Hits, Writes: Int64;
+    ScoreProbes, ScoreWrites, ScoreCuts: Int64;
   end;
   PSMPContext = ^TSMPContext;
 

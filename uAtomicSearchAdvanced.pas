@@ -109,6 +109,18 @@ type
     BlastOptions: TAtomicBlastOptions;
   end;
   PAtomicMoveEntry = ^TAtomicMoveEntry;
+  // Created for one SMP go. No move is imported from this table.
+  TAtomicSharedTT = class
+  private
+    FNet: PAtomicNetwork;
+    FSlots: array of TAtomicMoveEntry;
+    FLocks: array[0..255] of LongInt;
+    function Fetch(key: Int64; reader: integer; out entry: TAtomicMoveEntry): boolean;
+  public
+    constructor Create(bytes: QWord; net: PAtomicNetwork);
+    function CapacityBytes: QWord;
+    function Publish(const entry: TAtomicMoveEntry; writer: integer): boolean;
+  end;
   TAtomicDeeperTT = (dtOff, dtExact, dtBounds, dtAll);
   TAtomicMoveTable = record
     Entries: array of TAtomicMoveEntry;
@@ -179,7 +191,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   delta: PAtomicMovePruning = nil; onRootResearch: TAtomicRootResearch = nil;
   iir: PAtomicIIR = nil; singular: PAtomicSingular = nil;
   correction: PAtomicCorrection = nil; probCut: PAtomicProbCut = nil;
-  rootCosts: PAtomicRootCosts = nil; smp: PSMPContext = nil): TAtomicSearchResult;
+  rootCosts: PAtomicRootCosts = nil; smp: PSMPContext = nil;
+  shared: TAtomicSharedTT = nil): TAtomicSearchResult;
 
 implementation
 
@@ -205,6 +218,55 @@ begin
   Result := 1;
   while (QWord(Result) <= limit div 2) and (Result <= High(SizeUInt) div 2) do
     Result := Result * 2;
+end;
+
+constructor TAtomicSharedTT.Create(bytes: QWord; net: PAtomicNetwork);
+begin
+  inherited Create;
+  FNet := net;
+  SetLength(FSlots, AtomicTTEntriesForBudget(bytes));
+end;
+
+function TAtomicSharedTT.CapacityBytes: QWord;
+begin
+  Result := QWord(Length(FSlots)) * SizeOf(TAtomicMoveEntry);
+end;
+
+// Try once. An overlapping access is a cache miss. The lock protects the
+// complete snapshot, including the 64-bit history and the packed flags.
+function TAtomicSharedTT.Publish(const entry: TAtomicMoveEntry; writer: integer): boolean;
+var slot, stripe: SizeUInt;
+begin
+  Result := false;
+  if (Length(FSlots) = 0) or (entry.Bound = 0) or not (entry.Depth in [1, 2]) or
+     (entry.Rule50 >= 90) or (Abs(entry.Score) >= AtomicMateScore - AtomicSearchMaxPly) then Exit;
+  slot := SizeUInt(entry.Key) and SizeUInt(High(FSlots));
+  stripe := slot and High(FLocks);
+  if InterlockedCompareExchange(FLocks[stripe], 1, 0) <> 0 then Exit;
+  try
+    FSlots[slot] := entry;
+    // Reuse the unused move field for the author, keeping 32 bytes per slot.
+    FSlots[slot].Move := writer;
+  finally
+    InterlockedExchange(FLocks[stripe], 0);
+  end;
+  Result := true;
+end;
+
+function TAtomicSharedTT.Fetch(key: Int64; reader: integer; out entry: TAtomicMoveEntry): boolean;
+var slot, stripe: SizeUInt;
+begin
+  Result := false;
+  if Length(FSlots) = 0 then Exit;
+  slot := SizeUInt(key) and SizeUInt(High(FSlots));
+  stripe := slot and High(FLocks);
+  if InterlockedCompareExchange(FLocks[stripe], 1, 0) <> 0 then Exit;
+  try
+    entry := FSlots[slot];
+  finally
+    InterlockedExchange(FLocks[stripe], 0);
+  end;
+  Result := (entry.Key = key) and (entry.Move <> reader) and (entry.Bound <> 0);
 end;
 
 function AtomicTTCreateBytes(bytes: QWord; grouped, reversible: boolean;
@@ -334,6 +396,7 @@ type
   PAdvancedState = ^TAdvancedState;
   TAdvancedState = record
     SMP: PSMPContext;
+    Shared: TAtomicSharedTT;
     Probe, Exclusion, CaptureProbe: PAdvancedState;
     ProbCut: PAtomicProbCut;
     Singular: PAtomicSingular;
@@ -483,6 +546,22 @@ begin
   Result := true;
 end;
 
+function ProbeSharedScore(const board: TBoard; depth, alpha, beta: integer;
+  const state: TAdvancedState; out score: integer): boolean;
+var entry: TAtomicMoveEntry;
+begin
+  Result := false;
+  if (depth < 1) or (depth > 2) or (beta <> alpha + 1) or (board.Rule50 >= 90) then Exit;
+  Inc(state.SMP^.ScoreProbes);
+  if not state.Shared.Fetch(board.Key, state.SMP^.Index, entry) then Exit;
+  if (entry.Depth <> depth) or not CompatibleScore(board, state, @entry) then Exit;
+  // Publish excludes mate scores of either sign. No ply conversion is needed.
+  score := entry.Score;
+  Result := (entry.Bound = 1) or ((entry.Bound = 2) and (score >= beta)) or
+    ((entry.Bound = 3) and (score <= alpha));
+  if Result then Inc(state.SMP^.ScoreCuts);
+end;
+
 function ProbeScore(const board: TBoard; depth, ply, alpha, beta: integer;
   const state: TAdvancedState; out score: integer): boolean;
 var index: SizeInt; entry: ^TAtomicMoveEntry;
@@ -557,6 +636,8 @@ begin
   if score <= alpha then entry^.Bound := 3
   else if score >= beta then entry^.Bound := 2
   else entry^.Bound := 1;
+  if (state.Shared <> nil) and (depth <= 2) then
+    if state.Shared.Publish(entry^, state.SMP^.Index) then Inc(state.SMP^.ScoreWrites);
 end;
 
 procedure OrderMoves(var board: TBoard; var moves: TMoveList; count: integer;
@@ -1307,6 +1388,8 @@ begin
     Exit(StaticScore(board, ply, state));
 
   if ProbeScore(board, depth, ply, alpha, beta, state, value) then Exit(value);
+  if (state.Shared <> nil) and ProbeSharedScore(board, depth, alpha, beta, state, value) then
+    Exit(value);
   originalAlpha := alpha;
 
   improving := true;
@@ -1702,7 +1785,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   fp, delta: PAtomicMovePruning; onRootResearch: TAtomicRootResearch;
   iir: PAtomicIIR; singular: PAtomicSingular;
   correction: PAtomicCorrection; probCut: PAtomicProbCut;
-  rootCosts: PAtomicRootCosts; smp: PSMPContext): TAtomicSearchResult;
+  rootCosts: PAtomicRootCosts; smp: PSMPContext; shared: TAtomicSharedTT): TAtomicSearchResult;
 var scratch: array of TAdvancedState;
     state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount, rootMove: integer;
@@ -1843,6 +1926,9 @@ begin
   end;
   state.MoveTable := moveTable;
   state.SMP := smp;
+  // Scratch searches and mutable correction histories cannot share scores.
+  if (smp <> nil) and (shared <> nil) and (net <> nil) and (shared.FNet = net)
+     and (moveTable <> nil) and not moveTable^.Corrected then state.Shared := shared;
   if captureVictimWeight < AtomicCaptureVictimWeightMin then captureVictimWeight := AtomicCaptureVictimWeightMin;
   if captureVictimWeight > AtomicCaptureVictimWeightMax then captureVictimWeight := AtomicCaptureVictimWeightMax;
   state.CaptureVictimWeight := captureVictimWeight;
