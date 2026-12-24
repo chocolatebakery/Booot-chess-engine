@@ -64,7 +64,8 @@ class BlastSearch(unittest.TestCase):
     def test_observe_then_protect_lmr_threats(self):
         off, measured = measure(ENGINE, START, 'go depth 5', ())
         for name in ALL:
-            self.assertIn(f'option name {name} type check default false', off['log'])
+            default = 'true' if name == 'BlastWin' else 'false'
+            self.assertIn(f'option name {name} type check default {default}', off['log'])
         self.assertGreater(measured['lmr_threats'], 0)
         self.assertGreater(measured['lmr_candidates'], measured['lmr_threats'])
         on, protected = measure(ENGINE, START, 'go depth 5', ('BlastLMR',))

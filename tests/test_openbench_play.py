@@ -40,12 +40,19 @@ class Embedding(unittest.TestCase):
         self.addCleanup(internal.close)
         external.setup()
         internal.send('uci')
-        self.assertIn(marker, internal.until('uciok'))
-        for enabled in ('false', 'true'):
-            for session in (external, internal):
-                session.send('setoption name BlastWin value ' + enabled)
+        options = internal.until('uciok')
+        self.assertIn(marker, options)
+        for key in ('BlastWin', 'ReversibleTT'):
+            self.assertIn(f'option name {key} type check default true', options)
+        # First compare an untouched new build with the explicit winning setup.
+        modes = [('true', 'true'), ('false', 'false'), ('true', 'false'),
+                 ('false', 'true'), ('true', 'true')]
+        for index, (blast, reversible) in enumerate(modes):
+            for session in ((external,) if index == 0 else (external, internal)):
+                session.send('setoption name BlastWin value ' + blast)
+                session.send('setoption name ReversibleTT value ' + reversible)
             for name, pos in positions():
-                with self.subTest(case=name, blast=enabled):
+                with self.subTest(case=name, blast=blast, reversible=reversible):
                     a = external.search(pos, 'go depth 5')
                     b = internal.search(pos, 'go depth 5')
                     self.assertEqual(signature({name: a}), signature({name: b}))

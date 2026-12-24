@@ -173,6 +173,7 @@ class PersistentTT(unittest.TestCase):
             s.send('setoption name Threads value 4')
             s.send('setoption name GroupedTT value true')
             s.send('setoption name ReversibleTT value true')
+            s.send('setoption name BlastWin value true')
             s.send('setoption name DeeperTT value all')
         for ply in range(1, 16, 2):
             position = ' '.join(GAME.split()[:3 + ply])
@@ -207,7 +208,7 @@ class PersistentTT(unittest.TestCase):
                     'setoption name Threads value 3', 'setoption name EvalFile value internal',
                     f'setoption name EvalFile value {NET.resolve()}',
                     'setoption name LMR value false', 'setoption name DeeperTT value all',
-                    'setoption name ReversibleTT value true', 'ucinewgame'):
+                    'setoption name ReversibleTT value false', 'ucinewgame'):
             self.s.search(go='go infinite', interrupt=cmd)
             tt = self.s.search()['tt']
             self.assertEqual((tt['age'], tt['reused'], tt['cuts']), (1, 0, 0), cmd)

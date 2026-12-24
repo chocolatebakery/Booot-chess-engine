@@ -1,5 +1,31 @@
 # BlastWin com a Gen01 v00
 
+## Atualização após os testes distribuídos
+
+Em 24 de dezembro, promovemos `BlastWin=true` e `ReversibleTT=true` na
+pesquisa Atomic UCI. O checkpoint `checkpoint/pre-blastwin-reversiblett-20261224`
+preserva a revisão `6d936dc`. Ambos continuam configuráveis. A pesquisa de
+referência e o datagen mantêm as configurações anteriores.
+
+| OpenBench | Diferença em dev | V / D / E | LLR oficial | Estimativa |
+|---|---|---|---:|---:|
+| [#8](https://booot-bench.duckdns.org/test/8/) | BlastWin | 392 / 356 / 136 | 2,9506 | +14,16 Elo |
+| [#9](https://booot-bench.duckdns.org/test/9/) | ReversibleTT com BlastWin em ambos | 1064 / 1001 / 379 | 3,0241 | +8,96 Elo |
+
+O OpenBench aceitou H1 nos dois SPRT pentanomiais de 0 contra +20 nElo.
+O segundo terminou 44 partidas depois da triagem manual sugerida de 2400.
+Reproduzimos os LLR a partir dos pentanomiais oficiais. Os arquivos incluem
+29 e 34 partidas adicionais, respetivamente, sem identificarem exatamente
+os pares contabilizados. Os três alertas 0000 do segundo teste correspondem
+a explosões do rei preto sem lances legais, confirmadas pelo Fairy.
+
+O novo executável com a Gen01 v00 passou o bench de 197326 nós. Em 24 posições
+a D5 foram comparadas as iterações, nós, PV e lance final com a versão anterior
+configurada explicitamente, no arranque e depois de alternar ambas as opções.
+O próximo ensaio mantém as duas ativas e varia apenas `BoootTTMove`.
+
+## Ensaio inicial antes da promoção
+
 24 de dezembro de 2026 · Referência `3a31d38`, preservada em
 `checkpoint/pre-gen01-blast-openbench-20261224`.
 O [SPRT com a v17](SEARCH_BLAST_20261221.md) ficou inconclusivo.

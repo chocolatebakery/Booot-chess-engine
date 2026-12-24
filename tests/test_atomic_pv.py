@@ -61,6 +61,7 @@ class AtomicPV(unittest.TestCase):
         ]
         for options in ({'LMR': 'false', 'Aspiration': 'false'},
                         {'LMR': 'true', 'BoootOrdering': 'true', 'ContinuationHistory': 'true'}):
+            options.update(BlastWin='true', ReversibleTT='true')
             for pos, go in cases:
                 with self.subTest(position=pos, options=options):
                     old = run(BASELINE, pos, go, options=dict(options, Hash=BASELINE_HASH))
@@ -75,7 +76,8 @@ class AtomicPV(unittest.TestCase):
     def test_same_tree(self):
         for pos, depth in [(START, 7), (GAME, 8)]:
             go = f'go depth {depth}'
-            old = run(BASELINE, pos, go, options=dict(Hash=BASELINE_HASH))
+            old = run(BASELINE, pos, go, options=dict(Hash=BASELINE_HASH, BlastWin='true',
+                                                       ReversibleTT='true'))
             new = run(ENGINE, pos, go, diagnostic=True)
             self.assertEqual(list(iterations(old)), list(iterations(new)))
             self.assertEqual(old['bestmove'], new['bestmove'])

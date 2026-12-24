@@ -197,7 +197,7 @@ def main():
     parser.add_argument('--fp', action='store_true')
     parser.add_argument('--delta', action='store_true')
     args = parser.parse_args()
-    options = dict(ReversibleTT=str(args.reversible).lower(), DeeperTT=args.deeper)
+    options = dict(ReversibleTT=str(args.reversible).lower(), DeeperTT=args.deeper, BlastWin='false')
     if args.lmp:
         options['LateMovePruning'] = 'on'
     if args.delta:
@@ -224,7 +224,7 @@ def main():
                 raise ValueError('Expected FutilityPruning support')
             if args.lmp and 'option name LateMovePruning type combo default off var off var audit var on' not in row['log']:
                 raise ValueError('Expected LateMovePruning support')
-            if 'option name ReversibleTT type check default false' not in row['log']:
+            if not any(line.startswith('option name ReversibleTT type check default ') for line in row['log']):
                 raise ValueError('Expected ReversibleTT support')
             if 'option name DeeperTT type combo default off var off var exact var bounds var all' not in row['log']:
                 raise ValueError('Expected DeeperTT support')

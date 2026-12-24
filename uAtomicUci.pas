@@ -1792,10 +1792,10 @@ begin
   useBoootLMR := true;
   useBoootImproving := false;
   useGroupedTT := false;
-  useReversibleTT := false;
+  useReversibleTT := true;
   deeperTT := dtOff;
   boootTTMove := false;
-  blastOptions := [];
+  blastOptions := [abWin];
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
   captureVictimWeight := AtomicCaptureVictimWeightDefault;
@@ -1836,7 +1836,7 @@ begin
         SendLine('option name NullMovePruning type combo default off var off var audit var on');
         SendLine('option name ReverseFutility type check default false');
         SendLine('option name MateDistancePruning type check default false');
-        SendLine('option name BlastWin type check default false');
+        SendLine('option name BlastWin type check default true');
         SendLine('option name BlastLMR type check default false');
         SendLine('option name BlastQ type check default false');
         SendLine('option name BoootSMP type check default false');
@@ -1847,7 +1847,7 @@ begin
         SendLine('option name Clear Hash type button');
         SendLine('option name BoootTTMove type check default false');
         SendLine('option name GroupedTT type check default false');
-        SendLine('option name ReversibleTT type check default false');
+        SendLine('option name ReversibleTT type check default true');
         SendLine('option name DeeperTT type combo default off var off var exact var bounds var all');
         SendLine('option name SearchDiagnostics type check default false');
         SendLine('option name QuietHistory type check default true');

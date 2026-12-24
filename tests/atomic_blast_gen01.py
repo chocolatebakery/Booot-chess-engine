@@ -25,7 +25,8 @@ def main():
     tactics = dict(mates())
     tactics['game_44'] = dict(positions())['game_44']
     args.out.mkdir(parents=True)
-    settings = dict(Threads=1, Hash=16, BlastLMR='false', BlastQ='false', PersistentTT='false')
+    settings = dict(Threads=1, Hash=16, BlastLMR='false', BlastQ='false', PersistentTT='false',
+                    ReversibleTT='false')
     manifest = dict(engine=sha(args.engine), net=sha(NET), cases=cases, tactics=tactics,
                     settings=settings, depth=args.depth, rounds=args.rounds)
     (args.out / 'manifest.json').write_text(json.dumps(manifest, indent=2))
@@ -33,7 +34,7 @@ def main():
     times = {'off': [], 'on': []}
     try:
         options = session.setup()
-        if 'option name BlastWin type check default false' not in options:
+        if not any(line.startswith('option name BlastWin type check default ') for line in options):
             raise ValueError('missing BlastWin')
         for key, value in settings.items():
             session.send(f'setoption name {key} value {value}')
