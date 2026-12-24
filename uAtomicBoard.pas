@@ -27,6 +27,12 @@ function AtomicInCheck(color: integer; var board: TBoard): boolean;
 procedure AtomicMakeMove(move: integer; var board: TBoard; var undo: TAtomicUndo);
 procedure AtomicUnmakeMove(var board: TBoard; const undo: TAtomicUndo);
 function AtomicLegalMoves(var board: TBoard; var moves: TMoveList): integer;
+// Search only. With deferred validation a nonempty list still guarantees
+// a legal move, but quiet candidates must be checked after making them.
+function AtomicCandidates(var board: TBoard; var moves: TMoveList; deferQuiets: boolean): integer;
+// Outside check only. Return whether *any* legal move exists, even when
+// the list of legal captures and promotions is empty.
+function AtomicQuiescenceMoves(var board: TBoard; var moves: TMoveList; out count: integer): boolean;
 // Match a complete UCI move against the legal list before changing the board.
 function AtomicTryUciMove(const text: string; var board: TBoard; var undo: TAtomicUndo): boolean;
 function AtomicPerft(var board: TBoard; depth: integer): Int64;
@@ -244,9 +250,27 @@ begin
   AtomicUnmakeMove(board, undo);
 end;
 
+// The generator has already checked castling rights and transit squares.
+function LegalCandidate(move, color: integer; var board: TBoard): boolean; inline;
+var undo: TAtomicUndo;
+begin
+  // A king cannot capture or be captured directly. A blast that removes
+  // the enemy king wins immediately if our own king survives.
+  if TypOfPiese[board.Pos[(move shr 6) and 63]] = King then Exit(false);
+  if ((move and CaptureFlag) <> 0) and (TypOfPiese[board.Pos[move and 63]] = King) then Exit(false);
+  AtomicMakeMove(move, board, undo);
+  Result := (board.KingSq[color] <> NonSq) and
+    ((board.KingSq[color xor 1] = NonSq) or not AtomicInCheck(color, board));
+  AtomicUnmakeMove(board, undo);
+end;
+
 function AtomicLegalMoves(var board: TBoard; var moves: TMoveList): integer;
-var candidates: TMoveList; count, i, move, fromSq, destSq, color, rights: integer;
-    undo: TAtomicUndo;
+begin
+  Result := AtomicCandidates(board, moves, false);
+end;
+
+function AtomicCandidates(var board: TBoard; var moves: TMoveList; deferQuiets: boolean): integer;
+var candidates: TMoveList; count, i, move, color, rights: integer;
 begin
   Result := 0;
   if (board.KingSq[White] = NonSq) or (board.KingSq[Black] = NonSq) then Exit;
@@ -274,21 +298,55 @@ begin
   for i := 0 to count - 1 do
   begin
     move := candidates[i].move;
-    fromSq := move and 63;
-    destSq := (move shr 6) and 63;
-    // Capturing the enemy king directly is not a chess move; winning captures
-    // explode it by taking an adjacent piece.
-    if TypOfPiese[board.Pos[destSq]] = King then Continue;
-    if ((move and CaptureFlag) <> 0) and (TypOfPiese[board.Pos[fromSq]] = King) then Continue;
-    AtomicMakeMove(move, board, undo);
-    if (board.KingSq[color] <> NonSq) and
-       ((board.KingSq[color xor 1] = NonSq) or not AtomicInCheck(color, board)) then
+    // Validate all captures (including en passant) and promotions before
+    // ordering. Never defer the first legal move, to preserve stalemate.
+    if (deferQuiets and (Result > 0) and ((move and CapPromoFlag) = 0)) or
+       LegalCandidate(move, color, board) then
     begin
       moves[Result].move := move;
       Inc(Result);
     end;
-    AtomicUnmakeMove(board, undo);
   end;
+end;
+
+function AtomicQuiescenceMoves(var board: TBoard; var moves: TMoveList; out count: integer): boolean;
+var candidates: TMoveList; n, i, color, rights, promotionRank: integer;
+begin
+  count := 0;
+  if (board.KingSq[White] = NonSq) or (board.KingSq[Black] = NonSq) then Exit(false);
+  color := board.SideToMove;
+  // Booot splits quiet queen promotions and underpromotions between
+  // two generators. Keep their exact order and legality in these rare nodes.
+  if color = White then promotionRank := 7 else promotionRank := 2;
+  if (board.Pieses[Pawn] and board.Occupancy[color] and RanksBB[promotionRank]) <> 0 then
+  begin
+    n := AtomicLegalMoves(board, candidates);
+    for i := 0 to n - 1 do
+      if (candidates[i].move and CapPromoFlag) <> 0 then
+      begin
+        moves[count].move := candidates[i].move;
+        Inc(count);
+      end;
+    Exit(n > 0);
+  end;
+  n := GeneratePseudoCaptures(0, board.Occupancy[color xor 1], board, candidates);
+  for i := 0 to n - 1 do
+    if LegalCandidate(candidates[i].move, color, board) then
+    begin
+      moves[count].move := candidates[i].move;
+      Inc(count);
+    end;
+  if count <> 0 then Exit(true);
+
+  // A single quiet move suffices to rule out stalemate. Never accept
+  // orthodox castling here without the Atomic transit checks.
+  rights := board.CastleRights;
+  board.CastleRights := 0;
+  n := GeneratePseudoMoves(0, not board.AllPieses, board, candidates);
+  board.CastleRights := rights;
+  for i := 0 to n - 1 do
+    if LegalCandidate(candidates[i].move, color, board) then Exit(true);
+  Result := (rights <> 0) and (AtomicLegalMoves(board, candidates) > 0);
 end;
 
 function AtomicPerft(var board: TBoard; depth: integer): Int64;

@@ -26,7 +26,7 @@ type
     OpeningLimit, OpeningAttempts: integer;
     Nodes, SoftNodes, OpeningNodes: Int64;
     Seed: Cardinal;
-    UseBoootSearch, UseGlobalSeeds, RandomPliesJitter, FilterNoisy: boolean;
+    UseBoootSearch, ReversibleTT, UseGlobalSeeds, RandomPliesJitter, FilterNoisy: boolean;
     WriteJson, WriteBullet, SplitByGame: boolean;
   end;
   TKeys = array of Int64;
@@ -355,11 +355,13 @@ end;
 
 procedure TWorker.Execute;
 var output, stats: TextFile; partialName, finalName, binaryPartial, binaryFinal, validationPartial, validationFinal,
-    statsPartial, statsFinal, searchModeName, seedScheme: string;
+    statsPartial, statsFinal, searchModeName, seedScheme, ttInfo: string;
     gameId: Int64; table: PAtomicMoveTable; binary, validationBinary, targetBinary: TFileStream;
 begin
   try
     if FSettings.UseBoootSearch then searchModeName := 'booot' else searchModeName := 'legacy';
+    ttInfo := '';
+    if FSettings.ReversibleTT then ttInfo := ',"reversible_tt":1';
     if FSettings.UseGlobalSeeds then seedScheme := 'global-v2' else seedScheme := 'legacy-v1';
     partialName := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.partial', [FId]);
     finalName := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.jsonl', [FId]);
@@ -377,7 +379,8 @@ begin
     validationFinal := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d-validation.bin', [FId]);
     statsPartial := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d-stats.partial', [FId]);
     statsFinal := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d-stats.json', [FId]);
-    table := AtomicTTCreateBytes(QWord(AtomicMoveTableSize) * SizeOf(TAtomicMoveEntry));
+    table := AtomicTTCreateBytes(QWord(AtomicMoveTableSize) * SizeOf(TAtomicMoveEntry),
+      false, FSettings.ReversibleTT);
     try
       binary := nil;
       validationBinary := nil;
@@ -402,7 +405,7 @@ begin
           ',"opening_nodes":', FSettings.OpeningNodes,
           ',"opening_attempts":', FSettings.OpeningAttempts,
           ',"max_plies":', FSettings.MaxPlies, ',"search_mode":',
-          JsonString(searchModeName),
+          JsonString(searchModeName), ttInfo,
           ',"net":', JsonString(FSettings.NetFile), '}');
         end;
         try
@@ -435,7 +438,7 @@ begin
     try
       Writeln(stats, '{"worker":', FId, ',"seed":', FSettings.Seed, ',"white_wins":', FResults[0],
         ',"black_wins":', FResults[1], ',"draws":', FResults[2], ',"truncated":', FResults[3],
-        ',"positions":', FPositionCount, ',"rejected_openings":', FRejectedOpenings, '}');
+        ',"positions":', FPositionCount, ',"rejected_openings":', FRejectedOpenings, ttInfo, '}');
     finally
       CloseFile(stats);
     end;
@@ -465,6 +468,7 @@ begin
   settings.OpeningAttempts := 100;
   settings.Seed := 0;
   settings.UseBoootSearch := false;
+  settings.ReversibleTT := false;
   settings.UseGlobalSeeds := false;
   settings.RandomPliesJitter := false;
   settings.FilterNoisy := false;
@@ -481,7 +485,7 @@ begin
       arg := ParamStr(i);
       if (arg = '--help') or (arg = '-h') then
       begin
-        Writeln('booot_atomic_datagen --net FILE --output DIR [--games N --start-game N --threads N --nodes N --soft-nodes N --depth N --random-plies N --random-plies-jitter true|false --opening-limit N --opening-nodes N --opening-attempts N --filter-noisy true|false --format jsonl|bullet|both --split-by-game true|false --max-plies N --seed N --seed-scheme legacy-v1|global-v2 --search-mode legacy|booot]');
+        Writeln('booot_atomic_datagen --net FILE --output DIR [--games N --start-game N --threads N --nodes N --soft-nodes N --depth N --random-plies N --random-plies-jitter true|false --opening-limit N --opening-nodes N --opening-attempts N --filter-noisy true|false --format jsonl|bullet|both --split-by-game true|false --max-plies N --seed N --seed-scheme legacy-v1|global-v2 --search-mode legacy|booot --reversible-tt true|false]');
         Exit;
       end;
       if i = ParamCount then raise Exception.Create('missing value for ' + arg);
@@ -527,6 +531,11 @@ begin
         if (value <> 'legacy') and (value <> 'booot') then raise Exception.Create('search-mode must be legacy or booot');
         settings.UseBoootSearch := value = 'booot';
       end
+      else if arg = '--reversible-tt' then
+      begin
+        if (value <> 'true') and (value <> 'false') then raise Exception.Create('reversible-tt must be true or false');
+        settings.ReversibleTT := value = 'true';
+      end
       else if arg = '--seed-scheme' then
       begin
         if (value <> 'legacy-v1') and (value <> 'global-v2') then raise Exception.Create('seed-scheme must be legacy-v1 or global-v2');
@@ -541,6 +550,8 @@ begin
       else raise Exception.Create('unknown option ' + arg);
       Inc(i);
     end;
+    if settings.ReversibleTT and not settings.UseBoootSearch then
+      raise Exception.Create('--reversible-tt requires --search-mode booot');
     if (settings.OutputDir = '') or (settings.NetFile = '') then raise Exception.Create('--net and --output are required');
     if settings.SoftNodes = 0 then settings.SoftNodes := settings.Nodes;
     if (settings.Games < 1) or (settings.StartGame < 0) or

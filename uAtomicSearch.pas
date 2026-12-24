@@ -14,14 +14,25 @@ const
 
 type
   TAtomicSearchStop = function(context: Pointer): boolean;
+  TAtomicPVLine = record
+    Count: integer;
+    Moves: array[0..AtomicSearchMaxPly - 1] of integer;
+  end;
+  TAtomicPVTable = record
+    Lines: array[0..AtomicSearchMaxPly] of TAtomicPVLine;
+    SelDepth: integer;
+  end;
+  PAtomicPVTable = ^TAtomicPVTable;
   TAtomicSearchResult = record
     Move: integer;
     Score: integer;
     Nodes: Int64;
     Complete: boolean;
     Outcome: TAtomicOutcome;
+    PV: TAtomicPVLine;
   end;
 
+procedure AtomicExtendPV(var table: TAtomicPVTable; ply, move: integer);
 function AtomicReferenceSearch(var board: TBoard; depth: integer; nodeLimit: Int64;
   const previousKeys: array of Int64; evaluator: TAtomicEvaluator; context: Pointer): TAtomicSearchResult;
 function AtomicReferenceSearchControlled(var board: TBoard; depth: integer; nodeLimit: Int64;
@@ -34,7 +45,7 @@ function AtomicReferenceSearchRestricted(var board: TBoard; depth: integer; node
 function AtomicNNSearchRestricted(var board: TBoard; depth: integer; nodeLimit: Int64;
   const previousKeys: array of Int64; const net: PAtomicNetwork;
   stop: TAtomicSearchStop; stopContext: Pointer; restrictRoot: boolean;
-  const allowedMoves: array of integer): TAtomicSearchResult;
+  const allowedMoves: array of integer; pv: PAtomicPVTable = nil): TAtomicSearchResult;
 
 implementation
 
@@ -42,6 +53,7 @@ uses uAtomicBoard, uAtomicSee;
 
 type
   TSearchState = record
+    PV: PAtomicPVTable;
     Nodes, NodeLimit: Int64;
     Aborted: boolean;
     History: array[0..AtomicSearchMaxHistory - 1] of Int64;
@@ -53,6 +65,19 @@ type
     Net: PAtomicNetwork;
     Accumulators: array[0..AtomicSearchMaxPly] of TAtomicAccumulator;
   end;
+
+// Only called after a confirmed alpha improvement below beta. Each descent
+// has cleared its own count, including leaves and score-only TT returns.
+procedure AtomicExtendPV(var table: TAtomicPVTable; ply, move: integer);
+var n: integer;
+begin
+  n := table.Lines[ply + 1].Count;
+  if n > AtomicSearchMaxPly - ply - 1 then n := AtomicSearchMaxPly - ply - 1;
+  table.Lines[ply].Moves[0] := move;
+  if n > 0 then
+    System.Move(table.Lines[ply + 1].Moves[0], table.Lines[ply].Moves[1], n * SizeOf(integer));
+  table.Lines[ply].Count := n + 1;
+end;
 
 procedure OrderCaptures(var board: TBoard; var moves: TMoveList; count: integer);
 var i, j: integer; candidate: TMove;
@@ -87,7 +112,9 @@ end;
 function Search(var board: TBoard; depth, ply, alpha, beta: integer;
   var state: TSearchState): integer;
 var outcome: TAtomicOutcome; moves: TMoveList; count, i, value: integer; undo: TAtomicUndo;
+    repetitionKey: Int64;
 begin
+  if state.PV <> nil then state.PV^.Lines[ply].Count := 0;
   if ((state.NodeLimit > 0) and (state.Nodes >= state.NodeLimit)) or
      (Assigned(state.Stop) and state.Stop(state.StopContext)) then
   begin
@@ -95,7 +122,8 @@ begin
     Exit(0);
   end;
   Inc(state.Nodes);
-  outcome := AtomicOutcomeWithHistory(board, true, Slice(state.History, state.HistoryLength));
+  if (state.PV <> nil) and (ply > state.PV^.SelDepth) then state.PV^.SelDepth := ply;
+  outcome := AtomicSearchOutcome(board, true, Slice(state.History, state.HistoryLength), moves, count, repetitionKey);
   if outcome <> aoOngoing then Exit(OutcomeScore(outcome, ply));
   if (depth <= 0) or (ply >= AtomicSearchMaxPly) then
   begin
@@ -109,9 +137,8 @@ begin
       value := -AtomicMateScore + AtomicSearchMaxPly + 1;
     Exit(value);
   end;
-  count := AtomicLegalMoves(board, moves);
   OrderCaptures(board, moves, count);
-  state.History[state.HistoryLength] := AtomicRepetitionKey(board);
+  state.History[state.HistoryLength] := repetitionKey;
   Inc(state.HistoryLength);
   Result := -AtomicMateScore - 1;
   for i := 0 to count - 1 do
@@ -123,7 +150,11 @@ begin
     AtomicUnmakeMove(board, undo);
     if state.Aborted then Break;
     if value > Result then Result := value;
-    if value > alpha then alpha := value;
+    if value > alpha then
+    begin
+      if (state.PV <> nil) and (value < beta) then AtomicExtendPV(state.PV^, ply, moves[i].move);
+      alpha := value;
+    end;
     if alpha >= beta then Break;
   end;
   Dec(state.HistoryLength);
@@ -132,12 +163,15 @@ end;
 function AtomicSearchCore(var board: TBoard; depth: integer; nodeLimit: Int64;
   const previousKeys: array of Int64; evaluator: TAtomicEvaluator; context: Pointer;
   stop: TAtomicSearchStop; stopContext: Pointer; restrictRoot: boolean;
-  const allowedMoves: array of integer; net: PAtomicNetwork): TAtomicSearchResult;
+  const allowedMoves: array of integer; net: PAtomicNetwork; pv: PAtomicPVTable): TAtomicSearchResult;
 var state: TSearchState; outcome: TAtomicOutcome; moves: TMoveList;
     count, i, j, kept, value, alpha: integer; undo: TAtomicUndo; allowed: boolean;
+    repetitionKey: Int64;
 begin
   FillChar(Result, SizeOf(Result), 0);
   FillChar(state, SizeOf(state), 0);
+  state.PV := pv;
+  if pv <> nil then begin pv^.Lines[0].Count := 0; pv^.SelDepth := 0; end;
   state.NodeLimit := nodeLimit;
   state.Evaluator := evaluator;
   state.Context := context;
@@ -149,7 +183,7 @@ begin
      ((net = nil) and not Assigned(evaluator)) then Exit;
   state.HistoryLength := Length(previousKeys);
   for i := 0 to High(previousKeys) do state.History[i] := previousKeys[i];
-  outcome := AtomicOutcomeWithHistory(board, true, previousKeys);
+  outcome := AtomicSearchOutcome(board, true, previousKeys, moves, count, repetitionKey);
   Result.Outcome := outcome;
   if outcome <> aoOngoing then
   begin
@@ -157,7 +191,6 @@ begin
     Result.Complete := true;
     Exit;
   end;
-  count := AtomicLegalMoves(board, moves);
   if restrictRoot then
   begin
     kept := 0;
@@ -175,7 +208,7 @@ begin
   if net <> nil then AtomicNNRefresh(net^, board, state.Accumulators[0]);
   Result.Move := moves[0].move; // Safe fallback if the node budget is exhausted.
   Result.Score := -AtomicMateScore - 1;
-  state.History[state.HistoryLength] := AtomicRepetitionKey(board);
+  state.History[state.HistoryLength] := repetitionKey;
   Inc(state.HistoryLength);
   alpha := -AtomicMateScore - 1;
   for i := 0 to count - 1 do
@@ -189,11 +222,13 @@ begin
     begin
       Result.Move := moves[i].move;
       Result.Score := value;
+      if pv <> nil then AtomicExtendPV(pv^, 0, Result.Move);
     end;
     if value > alpha then alpha := value;
   end;
   Result.Nodes := state.Nodes;
   Result.Complete := not state.Aborted;
+  if Result.Complete and (pv <> nil) then Result.PV := pv^.Lines[0];
   if Result.Score = -AtomicMateScore - 1 then Result.Score := 0;
 end;
 
@@ -203,17 +238,17 @@ function AtomicReferenceSearchRestricted(var board: TBoard; depth: integer; node
   const allowedMoves: array of integer): TAtomicSearchResult;
 begin
   Result := AtomicSearchCore(board, depth, nodeLimit, previousKeys, evaluator, context,
-    stop, stopContext, restrictRoot, allowedMoves, nil);
+    stop, stopContext, restrictRoot, allowedMoves, nil, nil);
 end;
 
 function AtomicNNSearchRestricted(var board: TBoard; depth: integer; nodeLimit: Int64;
   const previousKeys: array of Int64; const net: PAtomicNetwork;
   stop: TAtomicSearchStop; stopContext: Pointer; restrictRoot: boolean;
-  const allowedMoves: array of integer): TAtomicSearchResult;
+  const allowedMoves: array of integer; pv: PAtomicPVTable): TAtomicSearchResult;
 begin
   if net = nil then begin FillChar(Result, SizeOf(Result), 0); Exit; end;
   Result := AtomicSearchCore(board, depth, nodeLimit, previousKeys, nil, nil,
-    stop, stopContext, restrictRoot, allowedMoves, net);
+    stop, stopContext, restrictRoot, allowedMoves, net, pv);
 end;
 
 function AtomicReferenceSearchControlled(var board: TBoard; depth: integer; nodeLimit: Int64;
