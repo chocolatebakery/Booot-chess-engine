@@ -9,7 +9,7 @@ procedure AtomicUciMain;
 implementation
 
 uses Classes, SysUtils, SyncObjs, uAtomicClock, uBoard, uAtomicBoard, uAtomicOutcome, uAtomicSearch,
-  uAtomicSearchAdvanced, uAtomicNNUE, uAtomicContinuation, uAtomicCaptureHistory, uAtomicOpenBench, uAtomicBlast, uAtomicCorrection, uAtomicRootBalance;
+  uAtomicSearchAdvanced, uAtomicNNUE, uAtomicContinuation, uAtomicCaptureHistory, uAtomicOpenBench, uAtomicBlast, uAtomicCorrection, uAtomicRootBalance, uAtomicSMP;
 
 const
   StartFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -72,12 +72,24 @@ type
     FThreads: integer;
     FHashMB: integer;
     FParallelNodes: Int64;
+    FBoootSMP: boolean;
+    FSMPMain: TSearchWorker;
+    FHelpers: array of TSearchWorker;
+    FSMP: TSMPContext;
+    FStable: TAtomicSearchResult;
+    FStableSel: integer;
+    FTotalNodes, FPublished: Int64;
+    FSMPError: string;
     FPV: TAtomicPVTable;
     FDiagnostics, FWorkerPool, FRootBalance: boolean;
     FStartTicks, FAttemptTicks: QWord;
     FStartedDepth, FCompletedDepth, FSelDepth: integer;
     FCompletedNodes: Int64;
     FStopReason: string;
+    function ClaimNode: boolean;
+    function NewHelper(index: integer): TSearchWorker;
+    procedure Iterate;
+    procedure ExecuteSMP(fallback, count: integer);
     procedure UseReserve(const reason: string);
     procedure RootResearch;
     function ClockFinished(const res: TAtomicSearchResult): boolean;
@@ -87,6 +99,9 @@ type
     procedure ReportIteration(depth: integer; nodes: Int64; const res: TAtomicSearchResult);
     function CorrectionFor(index: integer): PAtomicCorrection;
     procedure ReportStop(nodes: Int64);
+    procedure MergeStats(const lmp, fp, delta: TAtomicMovePruning;
+    const singular: TAtomicSingular; const iir: TAtomicIIR; const probCut: TAtomicProbCut;
+    const nmp: TAtomicNMP; const rfp: TAtomicRFP; const mdp: TAtomicMatePruning; const blast: TAtomicBlastConfig);
     procedure ExecuteParallel;
     function AcquireTable(slot, count: integer): PAtomicMoveTable;
   protected
@@ -178,6 +193,14 @@ end;
 function ShouldStopParallelSearch(context: Pointer): boolean;
 begin
   Result := not TSearchWorker(context).ReserveNode;
+end;
+
+function ShouldStopSMP(context: Pointer): boolean;
+var worker: TSearchWorker;
+begin
+  worker := TSearchWorker(context);
+  Result := worker.ShouldStop or worker.FSMPMain.Terminated or
+    not worker.FSMPMain.ClaimNode;
 end;
 
 constructor TSearchWorker.Create(const board: TBoard; const keys: TKeys; depth: integer;
@@ -275,8 +298,8 @@ begin
   Result := Terminated or ((FDeadline <> 0) and (SearchTicks >= FDeadline));
 end;
 
-// Only the coordinator writes FDeadline. In parallel search these
-// transitions take place before launching tasks or after joining them.
+// Only the coordinator writes FDeadline. Split-root tasks read it between
+// changes. Independent SMP helpers use cancellation and never read it.
 procedure TSearchWorker.UseReserve(const reason: string);
 var maximum: QWord;
 begin
@@ -518,6 +541,46 @@ begin
   if Length(FCorrections) > 0 then Result := @FCorrections[index];
 end;
 
+procedure TSearchWorker.MergeStats(const lmp, fp, delta: TAtomicMovePruning;
+    const singular: TAtomicSingular; const iir: TAtomicIIR; const probCut: TAtomicProbCut;
+    const nmp: TAtomicNMP; const rfp: TAtomicRFP; const mdp: TAtomicMatePruning; const blast: TAtomicBlastConfig);
+begin
+  if FLMP.Mode <> lmOff then MergeMovePruning(FLMP, lmp);
+  if FFP.Mode <> lmOff then MergeMovePruning(FFP, fp);
+  if FDelta.Mode <> lmOff then MergeMovePruning(FDelta, delta);
+  if FSingular.Mode <> lmOff then
+  begin
+    Inc(FSingular.Attempts, singular.Attempts);
+    Inc(FSingular.ProbeNodes, singular.ProbeNodes);
+    Inc(FSingular.Confirmed, singular.Confirmed);
+    Inc(FSingular.Forced, singular.Forced);
+    Inc(FSingular.Extended, singular.Extended);
+  end;
+  if FIIR.Mode <> lmOff then
+  begin
+    Inc(FIIR.PVNodes, iir.PVNodes);
+    Inc(FIIR.CutNodes, iir.CutNodes);
+    Inc(FIIR.ProtectedNodes, iir.ProtectedNodes);
+    Inc(FIIR.Reduced, iir.Reduced);
+  end;
+  if FProbCut.Mode <> lmOff then MergeProbCut(FProbCut, probCut);
+  if FNMP.Mode <> nmOff then MergeNMP(FNMP, nmp);
+  if FRFP.Measure then MergeRFP(FRFP, rfp);
+  if FMatePruning.Measure then
+  begin
+    Inc(FMatePruning.LowerCuts, mdp.LowerCuts);
+    Inc(FMatePruning.UpperCuts, mdp.UpperCuts);
+  end;
+  if FBlast.Measure then
+  begin
+    Inc(FBlast.Wins, blast.Wins);
+    Inc(FBlast.LMRCandidates, blast.LMRCandidates);
+    Inc(FBlast.LMRThreats, blast.LMRThreats);
+    Inc(FBlast.QNodes, blast.QNodes);
+    Inc(FBlast.QDefences, blast.QDefences);
+  end;
+end;
+
 procedure TSearchWorker.ReportStop(nodes: Int64);
 var i, allocated: integer; bytes, hits, cuts, updates, magnitude: Int64; table: PAtomicMoveTable;
 begin
@@ -595,10 +658,14 @@ begin
 end;
 
 function TSearchWorker.ReserveNode: boolean;
+begin
+  Result := not ShouldStop and ClaimNode;
+end;
+
+function TSearchWorker.ClaimNode: boolean;
 var current: Int64;
 begin
   Result := false;
-  if ShouldStop then Exit;
   // Timed/depth searches have no global node cap; avoid an atomic write on
   // every node and aggregate the private counters after the tasks finish.
   if FNodeLimit = 0 then Exit(true);
@@ -856,6 +923,11 @@ begin
     Exit;
   end;
   bestMove := rootMoves[0].move;
+  if FBoootSMP then
+  begin
+    ExecuteSMP(bestMove, count);
+    Exit;
+  end;
   workerCount := FThreads;
   if workerCount > count - 1 then workerCount := count - 1;
   FRootBalance := FRootBalance and FAdvanced and (workerCount >= 2);
@@ -1010,40 +1082,9 @@ begin
             Inc(groupNodes, tasks[i].FResult.Nodes);
             if tasks[i].FResult.Nodes > largest then largest := tasks[i].FResult.Nodes;
           end;
-          if FLMP.Mode <> lmOff then MergeMovePruning(FLMP, tasks[i].FLMP);
-          if FFP.Mode <> lmOff then MergeMovePruning(FFP, tasks[i].FFP);
-          if FDelta.Mode <> lmOff then MergeMovePruning(FDelta, tasks[i].FDelta);
-          if FSingular.Mode <> lmOff then
-          begin
-            Inc(FSingular.Attempts, tasks[i].FSingular.Attempts);
-            Inc(FSingular.ProbeNodes, tasks[i].FSingular.ProbeNodes);
-            Inc(FSingular.Confirmed, tasks[i].FSingular.Confirmed);
-            Inc(FSingular.Forced, tasks[i].FSingular.Forced);
-            Inc(FSingular.Extended, tasks[i].FSingular.Extended);
-          end;
-          if FIIR.Mode <> lmOff then
-          begin
-            Inc(FIIR.PVNodes, tasks[i].FIIR.PVNodes);
-            Inc(FIIR.CutNodes, tasks[i].FIIR.CutNodes);
-            Inc(FIIR.ProtectedNodes, tasks[i].FIIR.ProtectedNodes);
-            Inc(FIIR.Reduced, tasks[i].FIIR.Reduced);
-          end;
-          if FProbCut.Mode <> lmOff then MergeProbCut(FProbCut, tasks[i].FProbCut);
-          if FNMP.Mode <> nmOff then MergeNMP(FNMP, tasks[i].FNMP);
-          if FRFP.Measure then MergeRFP(FRFP, tasks[i].FRFP);
-          if FMatePruning.Measure then
-          begin
-            Inc(FMatePruning.LowerCuts, tasks[i].FMatePruning.LowerCuts);
-            Inc(FMatePruning.UpperCuts, tasks[i].FMatePruning.UpperCuts);
-          end;
-          if FBlast.Measure then
-          begin
-            Inc(FBlast.Wins, tasks[i].FBlast.Wins);
-            Inc(FBlast.LMRCandidates, tasks[i].FBlast.LMRCandidates);
-            Inc(FBlast.LMRThreats, tasks[i].FBlast.LMRThreats);
-            Inc(FBlast.QNodes, tasks[i].FBlast.QNodes);
-            Inc(FBlast.QDefences, tasks[i].FBlast.QDefences);
-          end;
+          MergeStats(tasks[i].FLMP, tasks[i].FFP, tasks[i].FDelta, tasks[i].FSingular,
+            tasks[i].FIIR, tasks[i].FProbCut, tasks[i].FNMP, tasks[i].FRFP,
+            tasks[i].FMatePruning, tasks[i].FBlast);
           if tasks[i].FPV.SelDepth > FSelDepth then FSelDepth := tasks[i].FPV.SelDepth;
           if tasks[i].FError <> '' then
           begin
@@ -1102,15 +1143,135 @@ begin
   SendLine('bestmove ' + StringMove(bestMove));
 end;
 
+// Booot CopyThread: each helper owns the board, history, PV, NNUE
+// accumulators and one partition of the TT. Only the leader owns the clock.
+function TSearchWorker.NewHelper(index: integer): TSearchWorker;
+begin
+  Result := TSearchWorker.Create(FBoard, FKeys, FDepth, 0, FStartTicks, 0,
+    FRestrictRoot, FAllowedMoves, FNet, FAdvanced, FUseLMR, FUseQuietHistory,
+    FUseKillerMoves, FUseBoootOrdering, FUseContinuation, FUseBoootContinuationBonus,
+    FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, FCaptureVictimWeight,
+    1, FHashMB, FUseCounterMoves, FUseCaptureHistory, FUseRootCaptureHistory,
+    FUseAspiration, FUseAspirationFailHighReduction, FUseBoootLMR, FUseBoootImproving,
+    FUseGroupedTT, FUseReversibleTT, FDeeperTT);
+  Result.FSMPMain := Self;
+  Result.FSMP.Hints := FSMP.Hints;
+  Result.FSMP.Index := index;
+  Result.FSession := FSession;
+  Result.FBoootTTMove := FBoootTTMove;
+  Result.FBlast := FBlast;
+  Result.FMatePruning := FMatePruning;
+  Result.FRFP := FRFP;
+  Result.FNMP := FNMP;
+  Result.FLMP := FLMP;
+  Result.FFP := FFP;
+  Result.FDelta := FDelta;
+  Result.FIIR := FIIR;
+  Result.FSingular := FSingular;
+  Result.FProbCut := FProbCut;
+  Result.FCorrectionMode := FCorrectionMode;
+end;
+
+procedure TSearchWorker.ExecuteSMP(fallback, count: integer);
+var i, started, bestMove: integer; w, winner: TSearchWorker;
+    total, completed, hits, writes: Int64;
+begin
+  if count > FThreads then count := FThreads;
+  started := 0;
+  bestMove := fallback;
+  total := 0;
+  completed := 0;
+  hits := 0;
+  writes := 0;
+  winner := Self;
+  FSMPMain := Self;
+  try
+    try
+      SetLength(FHelpers, count);
+      FHelpers[0] := Self;
+      FSMP.Hints := TSMPHints.Create;
+      if not ShouldStop then FMoveTable := AcquireTable(0, count);
+      // Allocate before starting helpers. Partition changes can free tables.
+      for i := 1 to count - 1 do
+      begin
+        if ShouldStop then Break;
+        FHelpers[i] := NewHelper(i);
+        FHelpers[i].FMoveTable := AcquireTable(i, count);
+      end;
+      try
+        for i := 1 to count - 1 do
+        begin
+          if ShouldStop or (FHelpers[i] = nil) then Break;
+          FHelpers[i].Start;
+          started := i;
+        end;
+        if not ShouldStop then Iterate;
+      finally
+        for i := 1 to started do FHelpers[i].Terminate;
+        for i := 1 to started do FHelpers[i].WaitFor;
+      end;
+      // Think compares FullDepth first, then BestValue. Keep the leader on
+      // exact ties. Nothing below reads live PV or history data.
+      for i := 0 to started do
+      begin
+        w := FHelpers[i];
+        Inc(total, w.FTotalNodes);
+        Inc(completed, w.FCompletedNodes);
+        Inc(hits, w.FSMP.Hits);
+        Inc(writes, w.FSMP.Writes);
+        if w.FStartedDepth > FStartedDepth then FStartedDepth := w.FStartedDepth;
+        if w.FSMPError <> '' then
+        begin
+          SendLine('info string search worker failed: ' + w.FSMPError);
+          Continue;
+        end;
+        if FDiagnostics then
+          SendLine('info string smpworker id ' + IntToStr(i) +
+            ' depth ' + IntToStr(w.FCompletedDepth) + ' score ' + IntToStr(w.FStable.Score) +
+            ' nodes ' + IntToStr(w.FTotalNodes) + ' completed ' + IntToStr(w.FCompletedNodes));
+        if i = 0 then Continue;
+        if FDiagnostics then
+        begin
+          MergeStats(w.FLMP, w.FFP, w.FDelta, w.FSingular,
+            w.FIIR, w.FProbCut, w.FNMP, w.FRFP,
+            w.FMatePruning, w.FBlast);
+          if Length(w.FCorrections) > 0 then FCorrections[i] := w.FCorrections[0];
+        end;
+        if (w.FCompletedDepth > winner.FCompletedDepth) or
+           ((w.FCompletedDepth = winner.FCompletedDepth) and
+            (w.FStable.Score > winner.FStable.Score)) then winner := w;
+      end;
+      if winner.FCompletedDepth > 0 then
+      begin
+        bestMove := winner.FStable.Move;
+        FSelDepth := winner.FStableSel;
+        ReportIteration(winner.FCompletedDepth, completed, winner.FStable);
+      end;
+      if FDiagnostics then
+        SendLine('info string smp workers ' + IntToStr(started + 1) +
+          ' winner ' + IntToStr(winner.FSMP.Index) + ' depth ' + IntToStr(FCompletedDepth) +
+          ' hits ' + IntToStr(hits) + ' writes ' + IntToStr(writes));
+    except
+      on e: Exception do
+      begin
+        SendLine('info string SMP failed: ' + e.ClassName + ': ' + e.Message);
+        if FStable.Move <> 0 then bestMove := FStable.Move;
+      end;
+    end;
+  finally
+    for i := 1 to High(FHelpers) do FHelpers[i].Free;
+    SetLength(FHelpers, 0);
+    FSMP.Hints.Free;
+    FSMP.Hints := nil;
+    FSMPMain := nil;
+  end;
+  ReportStop(total);
+  SendLine('bestmove ' + StringMove(bestMove));
+end;
+
 procedure TSearchWorker.Execute;
-var depth, bestMove, lastScore, rootAlpha, rootBeta, delta,
-    retryReduction, attemptDepth: integer;
-    totalNodes, remaining: Int64; iterationComplete, fullDepthOnly: boolean;
-    resultAtDepth: TAtomicSearchResult; continuationPtr: PAtomicContinuationHistory;
-    counterPtr: PAtomicCounterMoves;
-    capturePtr: PAtomicCaptureHistory;
-    fallbackMoves: TMoveList; count, i, j: integer; permitted: boolean;
-    outcome: TAtomicOutcome;
+var remaining: Int64; i, j, count: integer; permitted: boolean;
+    fallbackMoves: TMoveList;
 begin
   FStarted.SetEvent;
   if FDiagnostics then
@@ -1123,11 +1284,6 @@ begin
       SendLine('info string clock normal ' + IntToStr(FTimePlan.NormalMS) +
         ' maximum ' + IntToStr(FTimePlan.MaximumMS) + ' overhead ' + IntToStr(FTimePlan.OverheadMS));
   end;
-  continuationPtr := nil;
-  counterPtr := nil;
-  if FUseCounterMoves then counterPtr := @FCounterMoves;
-  capturePtr := nil;
-  if FUseCaptureHistory then capturePtr := @FCaptureHistory;
   try
     if FAdvanced and FUseContinuation then AtomicContinuationInit(FContinuation);
     if (FCorrectionMode <> lmOff) and (FNet <> nil) then
@@ -1138,6 +1294,8 @@ begin
   except
     on e: Exception do
     begin
+      if FSMPMain <> nil then
+      begin FSMPError := e.ClassName + ': ' + e.Message; Exit; end;
       SendLine('info string search history allocation failed: ' + e.ClassName + ': ' + e.Message);
       count := AtomicLegalMoves(FBoard, fallbackMoves);
       for i := 0 to count - 1 do
@@ -1151,15 +1309,51 @@ begin
       Exit;
     end;
   end;
-  if FAdvanced and FUseContinuation then continuationPtr := @FContinuation;
+  if FSMPMain <> nil then
+  begin
+    try
+      Iterate;
+    except
+      on e: Exception do FSMPError := e.ClassName + ': ' + e.Message;
+    end;
+    Exit;
+  end;
   if FThreads > 1 then
   begin
     ExecuteParallel;
     Exit;
   end;
+  if FAdvanced and not ShouldStop then FMoveTable := AcquireTable(0, 1);
+  Iterate;
+end;
+
+procedure TSearchWorker.Iterate;
+var depth, bestMove, lastScore, rootAlpha, rootBeta, delta,
+    retryReduction, attemptDepth: integer;
+    totalNodes, remaining: Int64; iterationComplete, fullDepthOnly: boolean;
+    resultAtDepth: TAtomicSearchResult; continuationPtr: PAtomicContinuationHistory;
+    counterPtr: PAtomicCounterMoves;
+    capturePtr: PAtomicCaptureHistory;
+    fallbackMoves: TMoveList; count, i: integer;
+    outcome: TAtomicOutcome;
+    stopTest: TAtomicSearchStop;
+    smp: PSMPContext;
+    published: Int64;
+begin
+  continuationPtr := nil;
+  counterPtr := nil;
+  if FUseCounterMoves then counterPtr := @FCounterMoves;
+  capturePtr := nil;
+  if FUseCaptureHistory then capturePtr := @FCaptureHistory;
+  if FAdvanced and FUseContinuation then continuationPtr := @FContinuation;
   if FTimePlan.NormalMS > 0 then FRootResearch := RootResearch;
-  if FAdvanced and not ShouldStop then
-    FMoveTable := AcquireTable(0, 1);
+  stopTest := ShouldStopSearch;
+  smp := nil;
+  if FSMPMain <> nil then
+  begin
+    stopTest := ShouldStopSMP;
+    smp := @FSMP;
+  end;
   bestMove := 0;
   lastScore := 0;
   totalNodes := 0;
@@ -1197,18 +1391,20 @@ begin
         if attemptDepth < 1 then attemptDepth := 1;
       end;
       {$IFDEF ATOMIC_ASPIRATION_TRACE}
-      SendLine('info string aspiration attempt target ' + IntToStr(depth) +
+      if (FSMPMain = nil) or (FSMPMain = Self) then
+        SendLine('info string aspiration attempt target ' + IntToStr(depth) +
         ' depth ' + IntToStr(attemptDepth));
       {$ENDIF}
       if FAdvanced then
         resultAtDepth := AtomicAdvancedSearch(FBoard, attemptDepth, remaining, FKeys, nil, nil,
-          FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
+          FNet, stopTest, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
           FCaptureVictimWeight, rootAlpha, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
-          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, FRootResearch, @FIIR, @FSingular, CorrectionFor(0), @FProbCut)
+          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, FRootResearch, @FIIR, @FSingular, CorrectionFor(0), @FProbCut, nil, smp)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, remaining, FKeys,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, @FPV);
       Inc(totalNodes, resultAtDepth.Nodes);
+      if smp <> nil then FTotalNodes := totalNodes;
       if FPV.SelDepth > FSelDepth then FSelDepth := FPV.SelDepth;
       TraceAttempt(attemptDepth, rootAlpha, rootBeta, resultAtDepth.Nodes,
         resultAtDepth, resultAtDepth.Complete);
@@ -1240,7 +1436,8 @@ begin
         // Reduced searches guide ordering and window expansion, but cannot
         // certify the score or the reported full-depth iteration.
         {$IFDEF ATOMIC_ASPIRATION_TRACE}
-        SendLine('info string aspiration verify target ' + IntToStr(depth));
+        if (FSMPMain = nil) or (FSMPMain = Self) then
+          SendLine('info string aspiration verify target ' + IntToStr(depth));
         {$ENDIF}
         fullDepthOnly := true;
         Continue;
@@ -1251,12 +1448,32 @@ begin
     if not iterationComplete then Break;
     bestMove := resultAtDepth.Move;
     lastScore := resultAtDepth.Score;
-    ReportIteration(depth, totalNodes, resultAtDepth);
+    if smp = nil then ReportIteration(depth, totalNodes, resultAtDepth)
+    else
+    begin
+      // Publish only verified full depths. A retry or interrupted aspiration
+      // search must never replace a worker's stable PV.
+      FStable := resultAtDepth;
+      FStableSel := FSelDepth;
+      FCompletedDepth := depth;
+      FCompletedNodes := totalNodes;
+      if FSMPMain <> Self then
+        InterlockedExchange64(FPublished, totalNodes)
+      else if depth < FDepth then
+      begin
+        published := totalNodes;
+        for i := 1 to High(FHelpers) do
+          Inc(published, InterlockedCompareExchange64(FHelpers[i].FPublished, 0, 0));
+        ReportIteration(depth, published, resultAtDepth);
+        FCompletedNodes := totalNodes;
+      end;
+    end;
     if (resultAtDepth.Outcome <> aoOngoing) or (bestMove = 0) then Break;
     if (abWin in FBlast.Options) and (lastScore = AtomicMateScore - 1) then
     begin FStopReason := 'mate'; Break; end;
     if ClockFinished(resultAtDepth) then Break;
   end;
+  if smp <> nil then Exit;
   ReportStop(totalNodes);
   // A stop can arrive before depth 1 starts: still produce a legal move when
   // one exists, without evaluating a terminal position.
@@ -1475,7 +1692,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
     nullMode: TAtomicNMPMode;
     lateMode, futilityMode, deltaMode, iirMode, singularMode, correctionMode, probCutMode, quietMode: TAtomicMovePruningMode;
-    useCounterMoves, diagnostics, persistentTT, workerPool, rootBalance, matePruning, reverseFutility, boootTime: boolean;
+    useCounterMoves, diagnostics, persistentTT, workerPool, rootBalance, boootSMP, matePruning, reverseFutility, boootTime: boolean;
     timePlan: TBoootTimePlan;
     maxMovesToGo: array[White..Black] of Int64;
     session: TSessionTables;
@@ -1498,6 +1715,7 @@ begin
   persistentTT := false;
   workerPool := false;
   rootBalance := false;
+  boootSMP := false;
   matePruning := false;
   reverseFutility := false;
   nullMode := nmOff;
@@ -1577,6 +1795,7 @@ begin
         SendLine('option name BlastWin type check default false');
         SendLine('option name BlastLMR type check default false');
         SendLine('option name BlastQ type check default false');
+        SendLine('option name BoootSMP type check default false');
         SendLine('option name BoootRootBalance type check default false');
         SendLine('option name BoootWorkerPool type check default false');
         SendLine('option name PersistentTT type check default false');
@@ -1611,6 +1830,7 @@ begin
               (LowerCase(words[3]) = 'hash') then InvalidateTables
       else if (words[0] = 'setoption') and (words.Count = 5) and
               (words[1] = 'name') and ((LowerCase(words[2]) = 'persistenttt') or
+              (LowerCase(words[2]) = 'boootsmp') or
               (LowerCase(words[2]) = 'boootrootbalance') or
               (LowerCase(words[2]) = 'boootworkerpool') or
               (LowerCase(words[2]) = 'matedistancepruning') or
@@ -1620,6 +1840,7 @@ begin
       begin
         InvalidateTables;
         if LowerCase(words[2]) = 'persistenttt' then persistentTT := LowerCase(words[4]) = 'true'
+        else if LowerCase(words[2]) = 'boootsmp' then boootSMP := LowerCase(words[4]) = 'true'
         else if LowerCase(words[2]) = 'boootrootbalance' then rootBalance := LowerCase(words[4]) = 'true'
         else if LowerCase(words[2]) = 'boootworkerpool' then workerPool := LowerCase(words[4]) = 'true'
         else if LowerCase(words[2]) = 'matedistancepruning' then matePruning := LowerCase(words[4]) = 'true'
@@ -2007,6 +2228,7 @@ begin
         worker.FDiagnostics := diagnostics;
         worker.FWorkerPool := workerPool;
         worker.FRootBalance := rootBalance;
+        worker.FBoootSMP := boootSMP and advanced and (searchThreads > 1);
         if advanced then worker.FBlast.Options := blastOptions;
         worker.FBlast.Measure := diagnostics and advanced;
         worker.FMatePruning.Enabled := matePruning and advanced;

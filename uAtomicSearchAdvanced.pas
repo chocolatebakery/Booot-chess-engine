@@ -6,7 +6,7 @@ unit uAtomicSearchAdvanced;
 // The simpler uAtomicSearch remains available as a differential reference.
 interface
 
-uses uBoard, uAtomicOutcome, uAtomicNNUE, uAtomicSearch, uAtomicContinuation, uAtomicCaptureHistory, uAtomicCorrection, uAtomicRootBalance;
+uses uBoard, uAtomicOutcome, uAtomicNNUE, uAtomicSearch, uAtomicContinuation, uAtomicCaptureHistory, uAtomicCorrection, uAtomicRootBalance, uAtomicSMP;
 
 const
   AtomicMoveTableSize = 16384;
@@ -179,7 +179,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   delta: PAtomicMovePruning = nil; onRootResearch: TAtomicRootResearch = nil;
   iir: PAtomicIIR = nil; singular: PAtomicSingular = nil;
   correction: PAtomicCorrection = nil; probCut: PAtomicProbCut = nil;
-  rootCosts: PAtomicRootCosts = nil): TAtomicSearchResult;
+  rootCosts: PAtomicRootCosts = nil; smp: PSMPContext = nil): TAtomicSearchResult;
 
 implementation
 
@@ -333,6 +333,7 @@ end;
 type
   PAdvancedState = ^TAdvancedState;
   TAdvancedState = record
+    SMP: PSMPContext;
     Probe, Exclusion, CaptureProbe: PAdvancedState;
     ProbCut: PAtomicProbCut;
     Singular: PAtomicSingular;
@@ -1212,7 +1213,7 @@ var outcome: TAtomicOutcome; moves, oldQuiet, oldCaptures: TMoveList;
     inCheck, quiescence, reduceMove, improving: boolean; undo: TAtomicUndo; previousHistoryHash: QWord;
     repetitionKey: Int64; scope: TAtomicMoveScope;
     defend, hasWin, measureLMR, checkWin, rfpCandidate, nullCut: boolean;
-    win, hashMove, nullScore, lmpLimit, extendMove: integer;
+    win, hashMove, orderingMove, nullScore, lmpLimit, extendMove: integer;
     fpGap, fpMargin, ordinal, probScore, probMove: integer;
     probCandidate: boolean;
     lateCandidate, fpCandidate, quietImproving, deltaEligible, deltaAudit: boolean;
@@ -1392,12 +1393,20 @@ begin
   end;
 
   if quiescence then hashMove := TableMove(board, state.MoveTable);
+  // A foreign move can only reorder the generated list. All pruning and
+  // singular tests still see the private hashMove. Scratch probes have no SMP.
+  orderingMove := hashMove;
+  if (state.SMP <> nil) and (hashMove = 0) and (depth >= SMPHintDepth) then
+  begin
+    orderingMove := state.SMP^.Hints.Suggest(board.Key, state.SMP^.Index);
+    if orderingMove <> 0 then Inc(state.SMP^.Hits);
+  end;
   if state.UseBoootOrdering then
-    AtomicPhasedOrderMoves(board, moves, count, hashMove,
+    AtomicPhasedOrderMoves(board, moves, count, orderingMove,
       state.CaptureVictimWeight, ply, state.QuietHistory, state.KillerMoves, inCheck,
       state.Continuation, @state.Contexts, counterMove, state.CaptureHistory)
   else
-    OrderMoves(board, moves, count, hashMove, state.CaptureVictimWeight,
+    OrderMoves(board, moves, count, orderingMove, state.CaptureVictimWeight,
       ply, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts, inCheck, counterMove, state.CaptureHistory);
   extendMove := 0;
   if (state.Exclusion <> nil) and (depth >= AtomicSingularDepth) and
@@ -1669,6 +1678,9 @@ begin
     else
       StoreTableMove(board, bestMove, state.MoveTable);
     StoreScore(board, depth, ply, originalAlpha, beta, Result, state);
+    if (state.SMP <> nil) and (depth >= SMPHintDepth) and (alphaMove <> 0) then
+      if state.SMP^.Hints.Publish(board.Key, alphaMove, depth, state.SMP^.Index) then
+        Inc(state.SMP^.Writes);
   end;
 end;
 
@@ -1690,10 +1702,10 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   fp, delta: PAtomicMovePruning; onRootResearch: TAtomicRootResearch;
   iir: PAtomicIIR; singular: PAtomicSingular;
   correction: PAtomicCorrection; probCut: PAtomicProbCut;
-  rootCosts: PAtomicRootCosts): TAtomicSearchResult;
+  rootCosts: PAtomicRootCosts; smp: PSMPContext): TAtomicSearchResult;
 var scratch: array of TAdvancedState;
     state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
-    count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
+    count, i, j, kept, value, alpha, searched, alphaMove, captureCount, rootMove: integer;
     repetitionKey, beforeMove: Int64;
     undo: TAtomicUndo; allowed, needNull, needExclusion, needProbCut, applyProbCut: boolean;
 begin
@@ -1830,6 +1842,7 @@ begin
     moveTable^.Corrected := (state.Correction <> nil) and state.Correction^.Apply;
   end;
   state.MoveTable := moveTable;
+  state.SMP := smp;
   if captureVictimWeight < AtomicCaptureVictimWeightMin then captureVictimWeight := AtomicCaptureVictimWeightMin;
   if captureVictimWeight > AtomicCaptureVictimWeightMax then captureVictimWeight := AtomicCaptureVictimWeightMax;
   state.CaptureVictimWeight := captureVictimWeight;
@@ -1879,12 +1892,17 @@ begin
     end;
     Exit;
   end;
+  rootMove := TableMove(board, state.MoveTable);
+  // Start helpers at different legal moves, without skipping any depth or
+  // overriding a private TT suggestion. searchmoves has already been applied.
+  if (smp <> nil) and (smp^.Index > 0) and (depth = 1) and (rootMove = 0) then
+    rootMove := moves[smp^.Index mod count].move;
   if state.UseBoootOrdering then
-    AtomicPhasedOrderMoves(board, moves, count, TableMove(board, state.MoveTable),
+    AtomicPhasedOrderMoves(board, moves, count, rootMove,
       state.CaptureVictimWeight, 0, state.QuietHistory, state.KillerMoves,
       AtomicInCheck(board.SideToMove, board), state.Continuation, @state.Contexts, 0, state.CaptureHistory)
   else
-    OrderMoves(board, moves, count, TableMove(board, state.MoveTable), state.CaptureVictimWeight,
+    OrderMoves(board, moves, count, rootMove, state.CaptureVictimWeight,
       0, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts,
       AtomicInCheck(board.SideToMove, board), 0, state.CaptureHistory);
   if net <> nil then AtomicNNRefresh(net^, board, state.Accumulators[0]);
