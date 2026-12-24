@@ -104,8 +104,8 @@ function ProbeScore('''),
   if FSession <> nil then
   begin
     // A time limit'''),
-        ('        for i := 0 to workerCount - 1 do tasks[i].WaitFor;',
-         '''        for i := 0 to workerCount - 1 do tasks[i].WaitFor;
+        ('        for i := 0 to workerCount - 1 do tasks[i].JoinGroup;',
+         '''        for i := 0 to workerCount - 1 do tasks[i].JoinGroup;
         SendLine('info string split ' + IntToStr(depth) + ' -1 ' + IntToStr(resultAtDepth.Nodes));
         for i := 0 to workerCount - 1 do
           SendLine('info string split ' + IntToStr(depth) + ' ' + IntToStr(i) + ' ' +
