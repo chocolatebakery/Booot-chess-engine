@@ -2,7 +2,7 @@
 
 23 de dezembro de 2026. A [referência anterior](SEARCH_TTMOVE_20261223.md) está em `checkpoint/pre-booot-singular-20261223`, commit `c43582d`. O executável Win64 está em `build/search_singular/candidate/booot_atomic.exe`, SHA-256 `c0affe435f11c1f433a12c7b7c581f9896a14ef96ad590e927d958ec7c11c59a`.
 
-**Decisão experimental — manter `BoootSingular=off`.** A extensão mudou sete melhores lances em 24 posições à profundidade 8. O aumento de trabalho é significativo e a força com relógio ainda está por medir. A referência mantém `BoootTime=true`, `BoootIIR=off` e `BoootTTMove=false`.
+**Decisão de 24 de dezembro de 2026 — manter `BoootSingular=off`.** O SPRT com a v17 a 5+0.1 aceitou H0 após 420 pares. A extensão marcou 46,90% e a pesquisa atingiu uma profundidade média inferior na primeira decisão fora do livro. Preservamos os três modos experimentais. A referência mantém `BoootTime=true`, `BoootIIR=off` e `BoootTTMove=false`.
 
 ## Regra original e limites em Atomic
 
@@ -53,14 +53,47 @@ Os 24 mates à profundidade 7 mantiveram lance e distância. Houve seis provas n
 
 O ensaio em `build/search_singular/smoke` utilizou as quatro aberturas reservadas com cores trocadas. A opção ligada teve três vitórias, um empate e quatro derrotas. As oito partidas validaram o protocolo e ficam fora do teste de força.
 
+## SPRT de 24 de dezembro de 2026
+
+O [SPRT](tests/blast_sprt.py) comparou `SingularOn` com `SingularOff` no mesmo executável do commit `2d9d407`, com a v17, 5+0.1, uma thread, 16 MiB de hash por motor e seis partidas simultâneas. Cada abertura de oito meios-lances foi jogada com as cores trocadas. A única opção diferente foi `BoootSingular`. O modelo pentanomial logístico compara H0 de 0 com H1 de +10 Elo, com erros de 5% e verificação a cada 30 pares, até 600 pares.
+
+O LLR passou de −2,895 no lote 13 para **−3,086 no lote 14** e cruzou pela primeira vez o limite inferior de −2,944. O teste terminou com `accept_h0`. Os resultados estão em `build/search_singular/sprt_01/result.json`.
+
+| BoootSingular ligado | Vitórias | Empates | Derrotas | Pontos |
+|---|---:|---:|---:|---:|
+| Brancas | 201 | 55 | 164 | 54,40% |
+| Pretas | 145 | 41 | 234 | 39,40% |
+| Total | 346 | 96 | 398 | 46,90% |
+
+O pentanomial foi `[62, 48, 231, 38, 41]`, de zero a dois pontos por par. A opção ligada venceu 79 pares, empatou 231 e perdeu 110. Em 226 dos pares empatados cada motor ganhou uma partida. Nos outros cinco houve dois empates. As brancas marcaram 57,50% no conjunto das 840 partidas.
+
+Os 394 pontos da opção ligada correspondem a **−21,54 Elo observados**. Esta estimativa descreve a amostra no momento da paragem. A decisão do SPRT favorece 0 face a +10 Elo nestas condições. A dimensão exata da perda continua incerta.
+
+### Primeira decisão fora do livro
+
+As brancas tinham 5 100 ms nas duas partidas de cada abertura. Nos 420 pares, a última profundidade publicada antes de `bestmove` teve média de 7,33 com a extensão e 7,51 sem ela. Com a extensão, a pesquisa chegou mais fundo em 15 posições, à mesma profundidade em 319 e menos fundo em 86. O lance escolhido mudou em 62 posições.
+
+O tempo médio entre `go` e `bestmove` passou de 575,9 para 641,0 ms e a mediana de 387,5 para 468,5 ms. O custo adicional observado a profundidade fixa também se manifesta nesta primeira decisão com relógio. A medição cobre apenas o primeiro lance das brancas e não permite atribuir todas as derrotas a esse custo.
+
+### Validação
+
+Os oito hashes do manifesto, as opções UCI, as aberturas, os lances dos PGNs e os resultados dos logs coincidiram. Um cálculo independente de alta precisão reproduziu o LLR dos 14 lotes. Não houve derrotas por tempo nem falhas de processo.
+
+- No lote 5, partidas 33 e 34, Fairy e python-chess confirmaram que `d3h7` era legal. Cada uma das 31 defesas permitia a explosão imediata do rei branco. As pretas venceram as duas partidas. Os avisos de variante sobre `f2h4` e `f8e8` também diziam respeito a lances legais.
+- No lote 10, partida 7, o rei preto já tinha explodido quando o Cute Chess registou `0000`. O resultado de 1–0 estava correto. A opção ligada ganhou ambas as partidas deste par.
+
+Mantivemos os dois pares. Como verificação adicional, excluí-los em conjunto daria LLR −3,190 e a mesma decisão.
+
+## Reprodução
+
 Para repetir as medições com um diretório de saída novo, executar na raiz do workspace.
 
 ```cmd
 python Booot-chess-engine\tests\atomic_mate_probe.py build\search_singular\candidate\booot_atomic.exe build\search_singular\d7_repeat --option BoootSingular --general-depth 7
 ```
 
-O [SPRT](tests/blast_sprt.py) compara `on` com `off` no mesmo executável, com v17, 5+0.1, uma thread, 16 MiB por motor e seis partidas simultâneas. O teste pentanomial compara 0 com +10 Elo, erros de 5%, lotes de 30 pares, máximo de 600 pares. Sem cruzar uma fronteira, o resultado é inconclusivo. O script da experiência anterior está guardado em `build/search_singular/blast_sprt_before_singular.py` e no checkpoint Git.
+Para repetir o confronto numa pasta nova, usar o script do commit `2d9d407`. O script da experiência anterior está guardado em `build/search_singular/blast_sprt_before_singular.py` e no checkpoint Git.
 
 ```cmd
-python Booot-chess-engine\tests\blast_sprt.py --option BoootSingular --concurrency 6 --output build\search_singular\sprt_01
+python Booot-chess-engine\tests\blast_sprt.py --option BoootSingular --concurrency 6 --output build\search_singular\sprt_02
 ```
