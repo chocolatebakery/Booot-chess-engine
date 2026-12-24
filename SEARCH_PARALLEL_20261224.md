@@ -1,6 +1,6 @@
 # Paralelismo do Booot-Atomic
 
-24 de dezembro de 2026. **Seis threads atingiram D7 e D8 mais depressa nesta máquina.** A D8, a pesquisa terminou antes da versão de uma thread em 20 das 23 posições. A força em partida fica por medir. Esta auditoria conserva o motor de `e2ae369`, com checkpoint `checkpoint/pre-parallel-audit-20261224` em `5a6e003`.
+24 de dezembro de 2026. **Seis threads atingiram D7 e D8 mais depressa nesta máquina.** A D8, a pesquisa terminou antes da versão de uma thread em 20 das 23 posições. A 5+0.1, o SPRT entre 0 e +30 Elo ficou inconclusivo após 120 pares. Esta auditoria conserva o motor de `e2ae369`, com checkpoint `checkpoint/pre-parallel-audit-20261224` em `5a6e003`.
 
 ## Arquitetura
 
@@ -43,11 +43,37 @@ Uma compilação separada contabilizou os nós do primeiro lance e dos grupos e 
 - Em cada `go`, contamos cada combinação de chave e profundidade restante uma vez por tabela. A sobreposição é a fração dessas combinações locais que excede a união global. A última coluna repete o cálculo incluindo a chave do histórico e o contador de 50 lances. Com seis threads foram 17 279 repetições em 1 887 016 combinações. A D7 foram 2,63% com histórico e 8,10% sem ele. A medição exclui quiescência e visitas repetidas dentro da mesma tabela. O reaproveitamento real ainda depende de janela, limite e ordem temporal.
 - O orçamento é fixo. [AcquireTable](uAtomicUci.pas#L234) reparte-o pelos grupos efetivos e arredonda cada tabela para baixo a uma potência de dois de entradas. Com seis threads, o total efetivo foi de 12 MiB em 20 posições, 10 MiB em duas e 16 MiB numa. Com oito threads foram 16 MiB em 21 posições e 10 MiB em duas. As pesquisas com uma, duas e quatro threads usaram 16 MiB nas 23 posições.
 
+## Resultado em partida
+
+Em `build/search_parallel/sprt_01`, a Gen01 v00 jogou com seis contra uma thread, uma partida de cada vez, a 5+0.1. O orçamento total foi de 16 MiB de hash por motor. A única opção UCI diferente foi `Threads`. A escolha da pesquisa de raiz também altera o uso de aspiração, da reserva de tempo e da paragem por mate.
+
+| Seis threads | Vitórias | Empates | Derrotas | Pontos | Pontuação |
+|---|---:|---:|---:|---:|---:|
+| Brancas | 77 | 13 | 30 | 83,5/120 | 69,58% |
+| Pretas | 34 | 12 | 74 | 40/120 | 33,33% |
+| Total | 111 | 25 | 104 | 123,5/240 | 51,46% |
+
+As brancas marcaram 68,13% dos pontos. O pentanomial `[12, 10, 71, 13, 14]` dá 27 pares ganhos por seis threads, 71 empatados e 22 perdidos. Houve 70 pares com uma vitória de cada lado e um com dois empates. A pontuação equivale a +10,14 Elo observados. O LLR acumulado foi −1,392, −1,267, −0,935 e **−0,541**. Nenhum lote cruzou ±2,944. Mantemos a configuração atual e encerramos este teste sem aceitar H0 ou H1.
+
+### Primeira decisão fora do livro
+
+Comparámos as brancas nas duas partidas de cada abertura, após oito meios-lances, sempre com 5 100 ms em cada relógio. A profundidade publicada antes de `bestmove` teve média de 7,50 com seis threads e 7,76 com uma. Em dez pares, pelo menos um motor anunciou mate na última iteração concluída. A pesquisa paralela para ao encontrar mate, o que reduz a média. Mantivemos todas as partidas no SPRT.
+
+Nos 110 pares restantes, seis threads chegaram mais fundo em 19 aberturas, à mesma profundidade em 69 e menos fundo em 22. As médias foram **7,86 com seis threads e 7,88 com uma**. A primeira jogada fora do livro mudou em 21 casos. O tempo médio entre `go` e `bestmove` foi de 553,2 e 562,5 ms, respetivamente. Nos 70 pares em que ambos concluíram D8, as medianas do tempo até à publicação dessa profundidade foram de 285,0 e 407,5 ms. Este subconjunto seleciona posições em que os dois motores conseguiram terminar D8.
+
+Nos mesmos 110 pares, em 62 pesquisas com seis threads houve nós adicionais após a última iteração completa. A diferença entre o total final de `info nodes` e a contagem cumulativa da última linha `info depth` foi de **17 234 526 nós em 76 951 540 (22,40%)**. A pesquisa só publica a nova PV quando todos os grupos terminam. A mediana do intervalo entre a última publicação de profundidade e `bestmove` foi de 133 ms com seis threads e 1 ms com uma. A pesquisa de uma thread não emite a mesma contagem final com os diagnósticos desligados. Estes intervalos incluem coordenação e comunicação e não isolam o custo de esperar pelos grupos.
+
+### Validação
+
+Os oito hashes do manifesto coincidiram. Os registos e PGNs confirmaram as opções UCI, a rede, as 120 aberturas com cores trocadas, os lances legais e os resultados. Não houve derrotas por tempo nem falhas de processo. O recálculo decimal do LLR coincidiu nos quatro lotes com erro inferior a 10⁻¹³.
+
+Fairy e python-chess confirmaram os dois finais `0000` nas partidas 25 e 26 do lote 4. A primeira terminou em mate e a segunda por explosão do rei preto. Ambas deram a vitória às brancas. O par valeu um ponto a cada motor. Excluí-lo daria LLR −0,523, ainda inconclusivo.
+
 ## Segurança e próximos passos
 
 Em `game_44`, o modo paralelo termina a D5 com mate em quatro por `e1a5`. O modo de uma thread continua até D7 com o mesmo resultado. Medimos esta posição separadamente para evitar comparar profundidades diferentes. Nos 24 casos de mate a D5 e em `game_44` a D7, as cinco configurações mantiveram sinal e distância de mate. Em dois casos houve escolhas diferentes de mate em um, confirmadas com python-chess. Passaram os cinco testes de multithreading e os quatro testes das ferramentas.
 
-1. Medir a força atual de seis contra uma thread a tempo igual. O resultado inclui as diferenças entre as duas pesquisas de raiz, incluindo a aspiração.
+1. Medir os nós de iterações interrompidas nos dois modos com diagnósticos ligados. Separar o tempo do primeiro lance, a criação de tarefas, a execução de cada grupo e a espera do coordenador.
 2. Ensaiar primeiro trabalhadores persistentes e uma divisão de lances que tenha em conta o custo anterior. Medir separadamente a criação de tarefas e o desequilíbrio. Preservar os limites de nós, cancelamento e a última PV completa.
 3. O modelo original de iterações independentes com TT partilhada é viável como experiência em Pascal. A sobreposição com histórico é pequena nesta divisão da raiz e pode mudar com Lazy SMP. Antes de partilhar scores, testar sugestões de lance com publicação sincronizada e validação legal. Uma entrada de 32 bytes escrita campo a campo permite leituras inconsistentes entre threads. Manter as verificações de histórico, relógio, rede e opções. A auditoria não altera a TT de produção.
 
@@ -68,5 +94,5 @@ As medições locais estão em `build/search_parallel/d7_23` e `d8_23`, os perfi
 O [SPRT](tests/blast_sprt.py) usa uma partida de cada vez, 5+0.1, 16 MiB por motor, cores trocadas, lotes de 30 pares e até 120 pares. Escolhemos 0 contra +30 Elo para procurar um ganho substancial com seis threads. Os erros nominais são de 5%. O ensaio técnico de oito partidas com as quatro aberturas reservadas confirmou as opções, a rede e os PGNs. O ensaio decorreu durante outras verificações e fica fora do teste de força.
 
 ~~~cmd
-python Booot-chess-engine\tests\blast_sprt.py --option Threads --concurrency 1 --output build\search_parallel\sprt_01
+python Booot-chess-engine\tests\blast_sprt.py --option Threads --concurrency 1 --output build\search_parallel\sprt_02
 ~~~
