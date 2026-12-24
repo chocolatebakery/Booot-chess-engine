@@ -1,4 +1,4 @@
-"""Local paired search SPRT with v17 and Fairy adjudication checks."""
+"""Local paired search SPRT with pinned networks and Fairy adjudication checks."""
 import argparse
 from collections import defaultdict
 import json
@@ -22,19 +22,26 @@ NAMES = {'BlastWin': ('WinOn', 'WinOff'), 'ReversibleTT': ('TTOn', 'TTOff'),
          'BoootTime': ('TimeOn', 'TimeOff'), 'BoootTTMove': ('MoveOn', 'MoveOff'),
          'BoootSingular': ('SingularOn', 'SingularOff'),
          'BoootCorrection': ('CorrectionOn', 'CorrectionOff'),
-         'BoootProbCut': ('ProbCutOn', 'ProbCutOff')}
+         'BoootProbCut': ('ProbCutOn', 'ProbCutOff'),
+         'Threads': ('SixThreads', 'OneThread')}
 TC = '5+0.1'
 COMMON = dict(Threads=1, Hash=16, SearchMode='atomic', LMR='true', BoootLMR='true',
               QuietHistory='true', KillerMoves='false', BlastLMR='false', BlastQ='false')
 
 
 def setting(option, enabled):
+    if option == 'Threads':
+        return '6' if enabled else '1'
     if option in ('NullMovePruning', 'BoootSingular', 'BoootCorrection', 'BoootProbCut'):
         return 'on' if enabled else 'off'
     return str(enabled).lower()
 
 
 def common(option):
+    if option == 'Threads':
+        options = dict(common('BoootProbCut'), BoootProbCut='off')
+        del options['Threads']
+        return options
     if option == 'BoootProbCut':
         return dict(common('BoootCorrection'), BoootCorrection='off')
     if option == 'BoootCorrection':
@@ -253,9 +260,16 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--option', choices=NAMES, default='BlastWin')
     parser.add_argument('--smoke', action='store_true', help='Use only the last four reserved pairs')
-    parser.add_argument('--concurrency', type=int, default=6)
+    parser.add_argument('--concurrency', type=int)
     parser.add_argument('--resume', action='store_true')
     args = parser.parse_args()
+    parallel = args.option == 'Threads'
+    if args.concurrency is None:
+        args.concurrency = 1 if parallel else 6
+    if parallel and args.concurrency != 1:
+        parser.error('Use one game at a time for the 6 vs 1 thread comparison')
+    max_pairs = 120 if parallel else 600
+    elo1 = 30 if parallel else 10
     if not 1 <= args.concurrency <= 12:
         parser.error('Use 1 to 12 concurrent games')
     out = args.output.resolve()
@@ -281,11 +295,11 @@ def main():
     elif option == 'BoootCorrection':
         paths['engine'] = ROOT/'build/search_correction/candidate/booot_atomic.exe'
         paths['net'] = ROOT/'nets/gen01_v00.nnue'
-    elif option == 'BoootProbCut':
+    elif option in ('BoootProbCut', 'Threads'):
         paths['engine'] = ROOT/'build/search_probcut/candidate/booot_atomic.exe'
         paths['net'] = ROOT/'nets/gen01_v00.nnue'
     hashes = {k:sha(p) for k,p in paths.items()}
-    if option == 'BoootProbCut' and hashes['engine'] != 'b656fb8fc5a20f0691e0513d3d08c417fc25b3c1bfc32adc3641831d49ddcebb':
+    if option in ('BoootProbCut', 'Threads') and hashes['engine'] != 'b656fb8fc5a20f0691e0513d3d08c417fc25b3c1bfc32adc3641831d49ddcebb':
         raise ValueError('Expected BoootProbCut candidate')
     if option == 'BoootCorrection' and hashes['engine'] != 'b54b5da22fe94003f5e92204b9f0cf7572040e0aa58c6d967fa3af19bc49a60c':
         raise ValueError('Expected BoootCorrection candidate')
@@ -303,7 +317,7 @@ def main():
         raise ValueError('Expected TT-2 release')
     if hashes['book'] != 'd4bdc7ff74ec58bff06ddf6d541e62990d9daf98152c4b574e4fbf1c4305f256':
         raise ValueError('Unexpected opening book')
-    if option in ('BoootCorrection', 'BoootProbCut'):
+    if option in ('BoootCorrection', 'BoootProbCut', 'Threads'):
         if hashes['net'] != 'd79ee2299cfe36e4414994c40df470a97da780eaab4e5aa31eb505e2e07af31c':
             raise ValueError('Expected Gen01 v00')
     elif hashes['net'] != '04b2f8d9d9a902af6634fc5b9d354b21823b960c69d320d9c11ec2dfad22fdc7':
@@ -311,13 +325,13 @@ def main():
     book = list(games(paths['book']))
     if len(book) != 604 or len({tuple(g.end().board().fen().split()[:4]) for g in book}) != 604:
         raise ValueError('Expected the 604 distinct openings, last four for smoke only')
-    book = book[600:] if args.smoke else book[:600]
+    book = book[600:] if args.smoke else book[:max_pairs]
     manifest = dict(paths={k:str(p) for k,p in paths.items()}, sha256=hashes, tc=TC, common=common(option),
                     candidate=option+'='+setting(option, True), baseline=option+'='+setting(option, False),
                     max_pairs=len(book), batch_pairs=min(30,len(book)),
-                    concurrency=args.concurrency, elo0=0, elo1=10, alpha=.05, beta=.05,
+                    concurrency=args.concurrency, elo0=0, elo1=elo1, alpha=.05, beta=.05,
                     model='logistic pentanomial', boundary_check='after each complete batch',
-                    limit='inconclusive_max_pairs', openings='first 600, 8 plies, reversed colours')
+                    limit='inconclusive_max_pairs', openings=f'first {max_pairs}, 8 plies, reversed colours')
     if args.smoke:
         manifest.update(openings='last 4, smoke only', limit='smoke')
     if args.resume:
@@ -370,7 +384,7 @@ def main():
                 by_colour['white' if g['white']==on else 'black'][round(2-2*g['score'])] += 1
         result = dict(pairs=sum(counts), games=2*sum(counts), pentanomial=counts,
                       win_on_wdl=by_colour, verified_0000=anomalies, verified_forced_losses=forced,
-                      **evaluate(counts, 0, 10, .05, .05))
+                      **evaluate(counts, 0, elo1, .05, .05))
         if args.smoke:
             result['decision'] = 'smoke'
         elif sum(counts) == len(book) and result['decision'] == 'continue':
