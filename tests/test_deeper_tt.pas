@@ -856,6 +856,96 @@ begin
   Writeln('Internal reductions OK');
 end;
 
+procedure CheckProbCut;
+const Fixture = 'rnbqkbnr/pp1ppppp/8/2p5/1P6/8/P1PPPPPP/RNBQKBNR w KQkq - 0 2';
+var stats: TAtomicProbCut; r, baseline: TAtomicSearchResult; index: SizeInt;
+    entry: TAtomicMoveEntry; child: TBoard; undo: TAtomicUndo;
+
+  function Run(mode: TAtomicMovePruningMode; limit: integer = 0;
+    depth: integer = 6; alpha: integer = 4000; width: integer = 1): TAtomicSearchResult;
+  var saved: TBoard;
+  begin
+    saved := board;
+    FillChar(stats, SizeOf(stats), 0);
+    stats.Mode := mode;
+    Result := AtomicAdvancedSearch(board, depth, limit, [], nil, nil, net, nil, nil,
+      true, [rootMove], true, true, table, 0, alpha, false, nil, false, nil,
+      false, nil, false, nil, false, false, false, nil, nil, false, alpha + width, false, false,
+      @pv, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, @stats);
+    Require(CompareMem(@saved, @board, SizeOf(board)), 'ProbCut undo');
+    if limit = 0 then Require(Result.Complete and (Result.Move = rootMove), 'ProbCut root')
+    else Require(not Result.Complete and (Result.Nodes = limit), 'ProbCut abort');
+  end;
+
+  procedure Guard(const fen, uci, reason: string);
+  begin
+    AtomicTTClear(table);
+    SetBoard(fen, board);
+    AtomicRefresh(board);
+    ForceMove(uci);
+    r := Run(lmOn, 1);
+    Require(stats.Attempts = 0, 'ProbCut guard ' + reason);
+  end;
+
+begin
+  table := AtomicTTCreateBytes(1024 * 1024);
+  SetBoard(Fixture, board);
+  AtomicRefresh(board);
+  ForceMove('g1f3');
+  r := Run(lmOn);
+  Require((stats.Attempts = 1) and (stats.Rechecks = 1) and (stats.Cutoffs = 1) and
+    (r.Nodes = stats.ProbeNodes + 1) and (r.PV.Count = 0), 'ProbCut two stages');
+  index := AtomicTTFindIndex(table, childKey);
+  Require(index >= 0, 'ProbCut TT missing');
+  entry := table^.Entries[index];
+  Require((entry.Depth = 2) and (entry.Bound = 2) and (entry.Score = -r.Score)
+    and (StringMove(entry.Move) = 'c5b4'), 'ProbCut reduced lower bound');
+  child := board;
+  AtomicMakeMove(rootMove, child, undo);
+  AtomicMakeMove(entry.Move, child, undo);
+  Require(AtomicTTFindIndex(table, child.Key) < 0, 'ProbCut scratch TT');
+  table^.Entries[index].Score := -4000;
+  r := Run(lmOn, 1);
+  Require((stats.TTVetoes = 1) and (stats.Attempts = 0), 'ProbCut TT veto');
+  table^.Entries[index].HistoryHash := entry.HistoryHash xor 1;
+  r := Run(lmOn, 1);
+  Require((stats.TTVetoes = 0) and (stats.Attempts = 1) and
+    (stats.Cutoffs = 0), 'ProbCut incompatible TT and qsearch abort');
+  AtomicTTClear(table);
+  r := Run(lmOn, 2);
+  Require((stats.Rechecks = 1) and (stats.Cutoffs = 0) and
+    (AtomicTTFindIndex(table, childKey) < 0), 'ProbCut reduced abort');
+  r := Run(lmOn, 1, 5);
+  Require(stats.Attempts = 0, 'ProbCut depth');
+  r := Run(lmOn, 1, 6, 4000, 2);
+  Require(stats.Attempts = 0, 'ProbCut PV window');
+  r := Run(lmOn, 1, 6, -4000);
+  Require(stats.Attempts = 0, 'ProbCut SEE threshold');
+  r := Run(lmOn, 1, 6, AtomicMateScore-10);
+  Require(stats.Attempts = 0, 'ProbCut mate window');
+  baseline := Run(lmOff);
+  AtomicTTClear(table);
+  r := Run(lmAudit);
+  Require((stats.Verified = 1) and (stats.Misses = 0) and
+    (r.Score = baseline.Score) and (r.Nodes = baseline.Nodes + stats.ProbeNodes),
+    'ProbCut audit transparency');
+  Guard('rnbqkbnr/pp1ppppp/8/2p5/1P6/8/P1PPPPPP/RNBQKBNR w KQkq - 89 2',
+    'g1f3', 'rule50');
+  Guard('r3k2r/8/8/8/3p4/8/4P3/R3K2R w - - 0 1', 'e2e4', 'EP');
+  Guard('r3k2r/8/8/8/8/8/2p5/R3K2R w - - 0 1', 'e1f1', 'promotion');
+  Guard('r6r/8/8/4k3/8/4K3/8/R6R w - - 0 1', 'e3e4', 'adjacent kings');
+  Guard('rnbqkbnr/pppp1ppp/8/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 0 2',
+    'f3g5', 'under blast threat');
+  Guard('rnbqkbnr/pppp1ppp/8/4p3/3P2n1/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2',
+    'g1f3', 'winning blast');
+  // e5xd4 clears the d-file, allowing Qxd7 to explode the black king.
+  Guard('rnbqkbnr/pppp1ppp/8/4p3/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2',
+    'g1f3', 'enemy blast after capture');
+  Guard('r3k2r/8/8/8/8/8/3K4/1R4R1 w - - 0 1', 'b1e1', 'in check');
+  AtomicTTFree(table);
+  Writeln('Booot ProbCut guards, TT, audit and abort OK');
+end;
+
 procedure CheckSingular;
 var stats: TAtomicSingular; r, baseline: TAtomicSearchResult; index: SizeInt;
     entry, savedEntry: TAtomicMoveEntry;
@@ -981,6 +1071,7 @@ begin
   CheckBoootTTMove(true, false);
   CheckBoootTTMove(true, true);
   CheckSingular;
+  CheckProbCut;
   Dispose(net);
   Writeln('Deeper TT policies, windows, mate distances and draws OK');
 end.

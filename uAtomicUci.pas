@@ -57,6 +57,7 @@ type
     FLMP, FFP, FDelta: TAtomicMovePruning;
     FIIR: TAtomicIIR;
     FSingular: TAtomicSingular;
+    FProbCut: TAtomicProbCut;
     FMoveTable: PAtomicMoveTable;
     FSession: PSessionTables;
     FPreparedSlots: integer;
@@ -124,6 +125,7 @@ type
     FLMP, FFP, FDelta: TAtomicMovePruning;
     FIIR: TAtomicIIR;
     FSingular: TAtomicSingular;
+    FProbCut: TAtomicProbCut;
     FPV: TAtomicPVTable;
     FError: string;
   protected
@@ -410,6 +412,39 @@ begin
   Inc(dest.LostMates, source.LostMates);
 end;
 
+procedure MergeProbCut(var dest: TAtomicProbCut; const source: TAtomicProbCut);
+begin
+  if (source.Misses > 0) and ((dest.Misses = 0) or (source.Sample.Score < dest.Sample.Score)) then
+    dest.Sample := source.Sample;
+  Inc(dest.Attempts, source.Attempts);
+  Inc(dest.ProbeNodes, source.ProbeNodes);
+  Inc(dest.Rechecks, source.Rechecks);
+  Inc(dest.Cutoffs, source.Cutoffs);
+  Inc(dest.Verified, source.Verified);
+  Inc(dest.Misses, source.Misses);
+  Inc(dest.LostMates, source.LostMates);
+  Inc(dest.TTVetoes, source.TTVetoes);
+end;
+
+procedure ReportProbCut(const pc: TAtomicProbCut);
+var i: integer; line: string;
+begin
+  SendLine('info string probcut mode ' + IntToStr(Ord(pc.Mode)) +
+    ' attempts ' + IntToStr(pc.Attempts) + ' probe_nodes ' + IntToStr(pc.ProbeNodes) +
+    ' rechecks ' + IntToStr(pc.Rechecks) + ' cutoffs ' + IntToStr(pc.Cutoffs) +
+    ' verified ' + IntToStr(pc.Verified) + ' misses ' + IntToStr(pc.Misses) +
+    ' lost_mates ' + IntToStr(pc.LostMates) + ' tt_vetoes ' + IntToStr(pc.TTVetoes));
+  if pc.Misses = 0 then Exit;
+  with pc.Sample do
+  begin
+    line := 'info string probcut_sample depth ' + IntToStr(Depth) +
+      ' beta ' + IntToStr(Beta) + ' probe_score ' + IntToStr(ProbeScore) +
+      ' score ' + IntToStr(Score) + ' capture ' + StringMove(Capture) + ' path';
+    for i := 0 to Path.Count - 1 do line := line + ' ' + StringMove(Path.Moves[i]);
+    SendLine(line);
+  end;
+end;
+
 procedure ReportNMP(const nmp: TAtomicNMP);
 var i: integer; line: string;
 begin
@@ -501,6 +536,7 @@ begin
   end;
   if FRFP.Measure then ReportRFP(FRFP);
   if FNMP.Mode <> nmOff then ReportNMP(FNMP);
+  if FProbCut.Mode <> lmOff then ReportProbCut(FProbCut);
   if FLMP.Mode <> lmOff then ReportMovePruning('lmp', FLMP);
   if FFP.Mode <> lmOff then ReportMovePruning('fp', FFP);
   if FDelta.Mode <> lmOff then ReportMovePruning('delta', FDelta);
@@ -584,6 +620,7 @@ begin
   FDelta.Mode := owner.FDelta.Mode;
   FIIR.Mode := owner.FIIR.Mode;
   FSingular.Mode := owner.FSingular.Mode;
+  FProbCut.Mode := owner.FProbCut.Mode;
   FRFP.Enabled := owner.FRFP.Enabled;
   FRFP.Measure := owner.FRFP.Measure;
   FBoard := owner.FBoard;
@@ -607,7 +644,7 @@ begin
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, true, true,
         FTable, FOwner.FCaptureVictimWeight, FRootAlpha, FOwner.FUseLMR, nil,
         FOwner.FUseQuietHistory, FQuietHistory, FOwner.FUseKillerMoves, FKillerMoves,
-        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular, FCorrection)
+        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular, FCorrection, @FProbCut)
     else
       FResult := AtomicNNSearchRestricted(FBoard, FDepth, 0, FKeys,
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, @FPV);
@@ -736,7 +773,7 @@ begin
           FNet, ShouldStopParallelSearch, Self, true, [firstMove], true, true,
           FMoveTable, FCaptureVictimWeight, -AtomicMateScore - 1, FUseLMR, nil,
           FUseQuietHistory, @FQuietHistory, FUseKillerMoves, @FKillerMoves, FUseBoootOrdering,
-          rootContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, rootCounter, rootCapture, false, AtomicMateScore + 1, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular, CorrectionFor(0))
+          rootContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, rootCounter, rootCapture, false, AtomicMateScore + 1, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular, CorrectionFor(0), @FProbCut)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, 0, FKeys,
           FNet, ShouldStopParallelSearch, Self, true, [firstMove], @FPV);
@@ -814,6 +851,7 @@ begin
             Inc(FIIR.ProtectedNodes, tasks[i].FIIR.ProtectedNodes);
             Inc(FIIR.Reduced, tasks[i].FIIR.Reduced);
           end;
+          if FProbCut.Mode <> lmOff then MergeProbCut(FProbCut, tasks[i].FProbCut);
           if FNMP.Mode <> nmOff then MergeNMP(FNMP, tasks[i].FNMP);
           if FRFP.Measure then MergeRFP(FRFP, tasks[i].FRFP);
           if FMatePruning.Measure then
@@ -979,7 +1017,7 @@ begin
         resultAtDepth := AtomicAdvancedSearch(FBoard, attemptDepth, remaining, FKeys, nil, nil,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
           FCaptureVictimWeight, rootAlpha, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
-          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, FRootResearch, @FIIR, @FSingular, CorrectionFor(0))
+          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, FRootResearch, @FIIR, @FSingular, CorrectionFor(0), @FProbCut)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, remaining, FKeys,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, @FPV);
@@ -1249,7 +1287,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     depth: integer; nodes, remaining, incTime, moveTime, timeBudget, depthValue: Int64; startTicks: QWord;
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
     nullMode: TAtomicNMPMode;
-    lateMode, futilityMode, deltaMode, iirMode, singularMode, correctionMode, quietMode: TAtomicMovePruningMode;
+    lateMode, futilityMode, deltaMode, iirMode, singularMode, correctionMode, probCutMode, quietMode: TAtomicMovePruningMode;
     useCounterMoves, diagnostics, persistentTT, matePruning, reverseFutility, boootTime: boolean;
     timePlan: TBoootTimePlan;
     maxMovesToGo: array[White..Black] of Int64;
@@ -1280,6 +1318,7 @@ begin
   iirMode := lmOff;
   singularMode := lmOff;
   correctionMode := lmOff;
+  probCutMode := lmOff;
   words := TStringList.Create;
   worker := nil;
   advanced := true;
@@ -1336,6 +1375,7 @@ begin
         SendLine('option name LMR type check default true');
         SendLine('option name BoootLMR type check default true');
         SendLine('option name BoootImproving type check default false');
+        SendLine('option name BoootProbCut type combo default off var off var audit var on');
         SendLine('option name BoootCorrection type combo default off var off var audit var on');
         SendLine('option name BoootSingular type combo default off var off var audit var on');
         SendLine('option name BoootIIR type combo default off var off var audit var on');
@@ -1392,6 +1432,7 @@ begin
       end
       else if (words[0] = 'setoption') and (words.Count = 5) and
               (words[1] = 'name') and ((LowerCase(words[2]) = 'nullmovepruning') or
+              (LowerCase(words[2]) = 'boootprobcut') or
               (LowerCase(words[2]) = 'boootcorrection') or
               (LowerCase(words[2]) = 'boootsingular') or
               (LowerCase(words[2]) = 'boootiir') or (LowerCase(words[2]) = 'latemovepruning') or
@@ -1405,6 +1446,7 @@ begin
         else if LowerCase(words[4]) = 'audit' then quietMode := lmAudit
         else quietMode := lmOff;
         if LowerCase(words[2]) = 'latemovepruning' then lateMode := quietMode
+        else if LowerCase(words[2]) = 'boootprobcut' then probCutMode := quietMode
         else if LowerCase(words[2]) = 'boootcorrection' then correctionMode := quietMode
         else if LowerCase(words[2]) = 'boootsingular' then singularMode := quietMode
         else if LowerCase(words[2]) = 'boootiir' then iirMode := quietMode
@@ -1781,6 +1823,7 @@ begin
           worker.FIIR.Mode := iirMode;
           worker.FSingular.Mode := singularMode;
           worker.FCorrectionMode := correctionMode;
+          worker.FProbCut.Mode := probCutMode;
         end;
         worker.FRFP.Enabled := reverseFutility and advanced;
         worker.FRFP.Measure := diagnostics and advanced;

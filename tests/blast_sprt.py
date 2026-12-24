@@ -21,19 +21,22 @@ NAMES = {'BlastWin': ('WinOn', 'WinOff'), 'ReversibleTT': ('TTOn', 'TTOff'),
          'PersistentTT': ('PersistOn', 'PersistOff'), 'NullMovePruning': ('NmpOn', 'NmpOff'),
          'BoootTime': ('TimeOn', 'TimeOff'), 'BoootTTMove': ('MoveOn', 'MoveOff'),
          'BoootSingular': ('SingularOn', 'SingularOff'),
-         'BoootCorrection': ('CorrectionOn', 'CorrectionOff')}
+         'BoootCorrection': ('CorrectionOn', 'CorrectionOff'),
+         'BoootProbCut': ('ProbCutOn', 'ProbCutOff')}
 TC = '5+0.1'
 COMMON = dict(Threads=1, Hash=16, SearchMode='atomic', LMR='true', BoootLMR='true',
               QuietHistory='true', KillerMoves='false', BlastLMR='false', BlastQ='false')
 
 
 def setting(option, enabled):
-    if option in ('NullMovePruning', 'BoootSingular', 'BoootCorrection'):
+    if option in ('NullMovePruning', 'BoootSingular', 'BoootCorrection', 'BoootProbCut'):
         return 'on' if enabled else 'off'
     return str(enabled).lower()
 
 
 def common(option):
+    if option == 'BoootProbCut':
+        return dict(common('BoootCorrection'), BoootCorrection='off')
     if option == 'BoootCorrection':
         return dict(common('BoootSingular'), BoootSingular='off')
     if option == 'BoootSingular':
@@ -278,7 +281,12 @@ def main():
     elif option == 'BoootCorrection':
         paths['engine'] = ROOT/'build/search_correction/candidate/booot_atomic.exe'
         paths['net'] = ROOT/'nets/gen01_v00.nnue'
+    elif option == 'BoootProbCut':
+        paths['engine'] = ROOT/'build/search_probcut/candidate/booot_atomic.exe'
+        paths['net'] = ROOT/'nets/gen01_v00.nnue'
     hashes = {k:sha(p) for k,p in paths.items()}
+    if option == 'BoootProbCut' and hashes['engine'] != 'b656fb8fc5a20f0691e0513d3d08c417fc25b3c1bfc32adc3641831d49ddcebb':
+        raise ValueError('Expected BoootProbCut candidate')
     if option == 'BoootCorrection' and hashes['engine'] != 'b54b5da22fe94003f5e92204b9f0cf7572040e0aa58c6d967fa3af19bc49a60c':
         raise ValueError('Expected BoootCorrection candidate')
     if option == 'BoootSingular' and hashes['engine'] != 'c0affe435f11c1f433a12c7b7c581f9896a14ef96ad590e927d958ec7c11c59a':
@@ -295,7 +303,7 @@ def main():
         raise ValueError('Expected TT-2 release')
     if hashes['book'] != 'd4bdc7ff74ec58bff06ddf6d541e62990d9daf98152c4b574e4fbf1c4305f256':
         raise ValueError('Unexpected opening book')
-    if option == 'BoootCorrection':
+    if option in ('BoootCorrection', 'BoootProbCut'):
         if hashes['net'] != 'd79ee2299cfe36e4414994c40df470a97da780eaab4e5aa31eb505e2e07af31c':
             raise ValueError('Expected Gen01 v00')
     elif hashes['net'] != '04b2f8d9d9a902af6634fc5b9d354b21823b960c69d320d9c11ec2dfad22fdc7':

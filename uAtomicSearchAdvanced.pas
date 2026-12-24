@@ -17,6 +17,9 @@ const
   AtomicRFPMaxDepth = 2;
   AtomicDeltaMargin = 80;
   AtomicSingularDepth = 6;
+  AtomicProbCutDepth = 5;
+  AtomicProbCutReduction = 4;
+  AtomicProbCutMargin = 85;
 
 type
   TAtomicRootResearch = procedure of object;
@@ -54,6 +57,15 @@ type
   end;
   PAtomicNMP = ^TAtomicNMP;
   TAtomicMovePruningMode = (lmOff, lmAudit, lmOn);
+  TAtomicProbCut = record
+    Mode: TAtomicMovePruningMode;
+    Attempts, ProbeNodes, Rechecks, Cutoffs, Verified, Misses, LostMates, TTVetoes: Int64;
+    Sample: record
+      Depth, Beta, ProbeScore, Score, Capture: integer;
+      Path: TAtomicPVLine;
+    end;
+  end;
+  PAtomicProbCut = ^TAtomicProbCut;
   TAtomicMovePruning = record
     Mode: TAtomicMovePruningMode;
     Candidates, Verified, Misses, Mates: Int64;
@@ -102,7 +114,7 @@ type
     Entries: array of TAtomicMoveEntry;
     Network: PAtomicNetwork; // One immutable evaluator per private table.
     Mask: SizeUInt;
-    Grouped, Reversible, BoootTTMove, Corrected: boolean;
+    Grouped, Reversible, BoootTTMove, Corrected, ProbCut: boolean;
     Deeper: TAtomicDeeperTT;
     Age: byte; // zero for transient tables
     ReusedEntries, ReusedScores: Int64;
@@ -166,7 +178,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   nmp: PAtomicNMP = nil; lmp: PAtomicLMP = nil; fp: PAtomicMovePruning = nil;
   delta: PAtomicMovePruning = nil; onRootResearch: TAtomicRootResearch = nil;
   iir: PAtomicIIR = nil; singular: PAtomicSingular = nil;
-  correction: PAtomicCorrection = nil): TAtomicSearchResult;
+  correction: PAtomicCorrection = nil; probCut: PAtomicProbCut = nil): TAtomicSearchResult;
 
 implementation
 
@@ -207,6 +219,7 @@ begin
     Result^.Mask := count - 1;
     Result^.Network := nil;
     Result^.Corrected := false;
+    Result^.ProbCut := false;
     Result^.Age := 0;
     Result^.ReusedEntries := 0;
     Result^.ReusedScores := 0;
@@ -319,7 +332,8 @@ end;
 type
   PAdvancedState = ^TAdvancedState;
   TAdvancedState = record
-    Probe, Exclusion: PAdvancedState;
+    Probe, Exclusion, CaptureProbe: PAdvancedState;
+    ProbCut: PAtomicProbCut;
     Singular: PAtomicSingular;
     Correction: PAtomicCorrection;
     SingularLeft, OnlyMove: boolean;
@@ -844,6 +858,109 @@ begin
   Result := legal >= 2;
 end;
 
+// uSearch.ProbCut and uSort.NextProbCut. Only captures are legal already
+// in the deferred list, so never play an unvalidated TT suggestion.
+function TryProbCut(var board: TBoard; const moves: TMoveList;
+  count, hashMove, depth, ply, alpha, beta: integer; cut: boolean;
+  var state: TAdvancedState; out score, capture: integer): boolean;
+const MateBand = AtomicMateScore - AtomicSearchMaxPly;
+var candidates: TMoveList; i, n, move, threshold, margin, win: integer;
+    index: SizeInt; entry: PAtomicMoveEntry; undo: TAtomicUndo;
+    probe: PAdvancedState; stats: PAtomicProbCut;
+begin
+  Result := false;
+  threshold := beta + AtomicProbCutMargin;
+  if (beta <> alpha + 1) or (alpha <= -MateBand) or (threshold >= MateBand) or
+     (board.EnPassSq <> NonSq) or (depth + ply >= AtomicSearchMaxPly) then Exit;
+  n := 0;
+  for i := 0 to count - 1 do
+    if (moves[i].move and CaptureFlag) <> 0 then
+    begin
+      candidates[n].move := moves[i].move;
+      Inc(n);
+    end;
+  if n = 0 then Exit;
+  stats := state.ProbCut;
+  index := AtomicTTFindIndex(state.MoveTable, board.Key);
+  if index >= 0 then
+  begin
+    entry := @state.MoveTable^.Entries[index];
+    if (entry^.Depth >= depth - 3) and (entry^.ScoreAge = state.MoveTable^.Age) and
+       CompatibleScore(board, state, entry) and
+       (FromTableScore(entry^.Score, ply) < threshold) then
+    begin
+      Inc(stats^.TTVetoes);
+      Exit;
+    end;
+  end;
+  // Same guards as the Booot null pilot: two real choices, no promotion,
+  // sparse ending, adjacent kings or immediate explosion on either side.
+  if not NullMoveSafe(board, moves, count) then Exit;
+  if (state.Correction <> nil) or state.UseBoootImproving or state.UseRFP or
+     (state.RFPStats <> nil) or state.QuietPruning then
+    margin := threshold - state.StaticEvaluations[ply]
+  else margin := threshold - StaticScore(board, ply, state);
+  OrderMoves(board, candidates, n, hashMove, state.CaptureVictimWeight, ply,
+    nil, nil, nil, nil, false, 0, state.CaptureHistory);
+  probe := state.CaptureProbe;
+  for i := 0 to n - 1 do
+  begin
+    move := candidates[i].move;
+    if AtomicStaticExchange(move, board) < margin then Continue;
+    // Leave checks, terminal results, new slider rays and forcing blasts
+    // to the normal search. SEE is only a threshold for trying a probe.
+    if AtomicCaptureTactic(move, board) <> actMaterial then Continue;
+    AtomicMakeMove(move, board, undo);
+    try
+      if AtomicHasWinningCapture(board, win) or not EnoughPruningMaterial(board) then Continue;
+      // The blast removed material permanently. No pre-capture position
+      // can recur. Both probes search legal moves with the real child NNUE.
+      probe^.HistoryLength := 0;
+      probe^.HistoryHash := EmptyHistoryHash;
+      probe^.Nodes := state.Nodes;
+      AtomicNNUpdateDeltas(state.Net^, undo, state.Accumulators[ply], probe^.Accumulators[ply+1]);
+      Inc(stats^.Attempts);
+      score := -Search(board, 0, ply+1, -threshold, 1-threshold, probe^, false);
+      if not probe^.Aborted and (score >= threshold) and (score < MateBand) then
+      begin
+        Inc(stats^.Rechecks);
+        score := -Search(board, depth - AtomicProbCutReduction, ply+1,
+          -threshold, 1-threshold, probe^, not cut);
+        Result := not probe^.Aborted and (score >= threshold) and (score < MateBand);
+      end;
+      Inc(stats^.ProbeNodes, probe^.Nodes - state.Nodes);
+      state.Nodes := probe^.Nodes;
+      state.Aborted := probe^.Aborted;
+    finally
+      AtomicUnmakeMove(board, undo);
+    end;
+    if state.Aborted then Exit;
+    if Result then
+    begin
+      capture := move;
+      Inc(stats^.Cutoffs);
+      Exit;
+    end;
+  end;
+end;
+
+procedure VerifyProbCut(var stats: TAtomicProbCut; const state: TAdvancedState;
+  depth, ply, beta, probeScore, score, capture: integer);
+begin
+  Inc(stats.Verified);
+  if score >= beta then Exit;
+  Inc(stats.Misses);
+  if score <= -AtomicMateScore + AtomicSearchMaxPly then Inc(stats.LostMates);
+  if (stats.Misses > 1) and (score >= stats.Sample.Score) then Exit;
+  stats.Sample.Depth := depth;
+  stats.Sample.Beta := beta;
+  stats.Sample.ProbeScore := probeScore;
+  stats.Sample.Score := score;
+  stats.Sample.Capture := capture;
+  stats.Sample.Path.Count := ply;
+  System.Move(state.Path.Moves[0], stats.Sample.Path.Moves[0], ply * SizeOf(integer));
+end;
+
 // Booot uSearch: reduce the whole node by two plies when no TT move
 // guides the search. In Atomic keep every capture (even a sacrifice),
 // promotion, forced reply and immediate explosion threat at full depth.
@@ -1095,7 +1212,8 @@ var outcome: TAtomicOutcome; moves, oldQuiet, oldCaptures: TMoveList;
     repetitionKey: Int64; scope: TAtomicMoveScope;
     defend, hasWin, measureLMR, checkWin, rfpCandidate, nullCut: boolean;
     win, hashMove, nullScore, lmpLimit, extendMove: integer;
-    fpGap, fpMargin, ordinal: integer;
+    fpGap, fpMargin, ordinal, probScore, probMove: integer;
+    probCandidate: boolean;
     lateCandidate, fpCandidate, quietImproving, deltaEligible, deltaAudit: boolean;
 begin
   if state.PV <> nil then state.PV^.Lines[ply].Count := 0;
@@ -1219,6 +1337,22 @@ begin
     nullCut := TryNullMove(board, moves, count, depth, ply, alpha, beta, state, nullScore);
     if state.Aborted then Exit(0);
     if nullCut and state.UseNMP then Exit(nullScore);
+  end;
+  probCandidate := false;
+  if (state.CaptureProbe <> nil) and (depth >= AtomicProbCutDepth) and not inCheck then
+  begin
+    probCandidate := TryProbCut(board, moves, count, hashMove, depth, ply,
+      alpha, beta, cut, state, probScore, probMove);
+    if state.Aborted then Exit(0);
+    if probCandidate and (state.ProbCut^.Mode = lmOn) then
+    begin
+      // The confirmation searched D-4 after the capture. Store only a
+      // lower bound at D-3, never a full-depth exact score.
+      StoreTableMove(board, probMove, state.MoveTable);
+      StoreScore(board, depth - AtomicProbCutReduction + 1, ply,
+        alpha, beta, probScore, state);
+      Exit(probScore);
+    end;
   end;
   // Earlier TT and null probes use the requested depth. Move pruning,
   // LMR, history updates and StoreScore use the depth actually searched.
@@ -1509,6 +1643,8 @@ begin
   state.HistoryHash := previousHistoryHash;
   if not state.Aborted then
   begin
+    if probCandidate then
+      VerifyProbCut(state.ProbCut^, state, depth, ply, beta, probScore, Result, probMove);
     if nullCut then
       VerifyNullMove(state.NMP^, state, depth, ply, beta, nullScore, Result, bestMove);
     if rfpCandidate and (state.RFPStats <> nil) then
@@ -1552,12 +1688,12 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   matePruning: PAtomicMatePruning; rfp: PAtomicRFP; nmp: PAtomicNMP; lmp: PAtomicLMP;
   fp, delta: PAtomicMovePruning; onRootResearch: TAtomicRootResearch;
   iir: PAtomicIIR; singular: PAtomicSingular;
-  correction: PAtomicCorrection): TAtomicSearchResult;
+  correction: PAtomicCorrection; probCut: PAtomicProbCut): TAtomicSearchResult;
 var scratch: array of TAdvancedState;
     state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount: integer;
     repetitionKey: Int64;
-    undo: TAtomicUndo; allowed, needNull, needExclusion: boolean;
+    undo: TAtomicUndo; allowed, needNull, needExclusion, needProbCut, applyProbCut: boolean;
 begin
   FillChar(Result, SizeOf(Result), 0);
   FillChar(state, SizeOf(state), 0);
@@ -1603,13 +1739,17 @@ begin
     state.UseNMP := nmp^.Mode = nmOn;
     state.NMP := nmp;
   end;
-  // Null and exclusion searches are sequential and never nest. Use
+  if (probCut <> nil) and (probCut^.Mode <> lmOff) and (net <> nil) and
+     usePVS and useQuiescence then state.ProbCut := probCut;
+  applyProbCut := (state.ProbCut <> nil) and (state.ProbCut^.Mode = lmOn);
+  needProbCut := (state.ProbCut <> nil) and (depth > AtomicProbCutDepth);
+  // Auxiliary searches are sequential and never nest. Use
   // separate zeroed states so null barriers cannot leak into exclusions.
   needNull := (state.NMP <> nil) and (depth >= 4);
   needExclusion := (state.Singular <> nil) and (depth > AtomicSingularDepth);
-  if needNull or needExclusion then
+  if needNull or needExclusion or needProbCut then
   begin
-    SetLength(scratch, Ord(needNull) + Ord(needExclusion));
+    SetLength(scratch, Ord(needNull) + Ord(needExclusion) + Ord(needProbCut));
     for i := 0 to High(scratch) do
     begin
       scratch[i].Net := net;
@@ -1621,6 +1761,7 @@ begin
       scratch[i].BlastOptions := state.BlastOptions;
     end;
     if needNull then state.Probe := @scratch[0];
+    if needProbCut then state.CaptureProbe := @scratch[Ord(needNull)];
     if needExclusion then state.Exclusion := @scratch[High(scratch)];
   end;
   if (lmp <> nil) and (lmp^.Mode <> lmOff) and (net <> nil) then
@@ -1645,7 +1786,7 @@ begin
     state.UseIIR := iir^.Mode = lmOn;
   end;
   state.QuietPruning := (state.LMP <> nil) or (state.FP <> nil);
-  state.TrackPath := (state.Delta <> nil) or (state.RFPStats <> nil) or ((state.NMP <> nil) and (state.NMP^.Mode = nmAudit))
+  state.TrackPath := (needProbCut and not applyProbCut) or (state.Delta <> nil) or (state.RFPStats <> nil) or ((state.NMP <> nil) and (state.NMP^.Mode = nmAudit))
     or ((state.LMP <> nil) and (state.LMP^.Mode = lmAudit))
     or ((state.FP <> nil) and (state.FP^.Mode = lmAudit));
   state.UseQuiescence := useQuiescence;
@@ -1677,11 +1818,12 @@ begin
   // UCI invalidates before freeing the network. Direct callers may also
   // reuse a table across networks, so bind it before the first root lookup.
   if (moveTable <> nil) and (net <> nil) and
-     ((moveTable^.Network <> net) or
+     ((moveTable^.Network <> net) or (moveTable^.ProbCut <> applyProbCut) or
       (moveTable^.Corrected <> ((state.Correction <> nil) and state.Correction^.Apply))) then
   begin
     if moveTable^.Network <> nil then AtomicTTClear(moveTable);
     moveTable^.Network := net;
+    moveTable^.ProbCut := applyProbCut;
     moveTable^.Corrected := (state.Correction <> nil) and state.Correction^.Apply;
   end;
   state.MoveTable := moveTable;
