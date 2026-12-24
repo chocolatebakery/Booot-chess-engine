@@ -1,6 +1,6 @@
 # ProbCut do Booot em Atomic
 
-24 de dezembro de 2026. **Manter `BoootProbCut=off` até ao confronto de força.** O checkpoint `checkpoint/pre-booot-probcut-20261224` aponta para `7452703`. A referência anterior continua em `build/search_correction/candidate/booot_atomic.exe`.
+24 de dezembro de 2026. **SPRT inconclusivo aos 600 pares. Mantemos `BoootProbCut=off` por defeito.** O checkpoint `checkpoint/pre-booot-probcut-20261224` aponta para `7452703`. A referência anterior continua em `build/search_correction/candidate/booot_atomic.exe`.
 
 ## Hipótese e implementação
 
@@ -39,6 +39,28 @@ Com a opção ligada, mudou um lance nas posições gerais a cada profundidade. 
 
 Em seis pares de medições com ordem alternada após aquecimento, a mediana da variação do tempo por par foi de −6,21% nas 24 posições gerais a D7. Os tempos com a opção desligada variaram entre 4,71 e 5,91 segundos por série, pelo que a medição de tempo é indicativa. Para cada série calculámos a profundidade média nas 24 posições. Com 30 000 nós por posição, a mediana foi de 5,54 em ambos os modos. Com 50 ms por posição, passou de 5,58 para 5,63. Estas medições locais não permitem concluir que houve ganho de Elo.
 
+## Resultado do SPRT de 24 de dezembro de 2026
+
+Em `build/search_probcut/sprt_01`, as duas configurações usaram o executável de `e2ae369` com a Gen01 v00. Apenas `BoootProbCut` variou. O LLR atingiu o máximo de +2,756 após 510 pares e terminou em **+2,274** aos 600 pares. Nenhum dos 20 lotes cruzou os limites de ±2,944. O teste entre 0 e +10 Elo terminou sem decisão. A opção fica disponível para nova validação com aberturas independentes, sem prolongar este teste.
+
+| ProbCut ligado | Vitórias | Empates | Derrotas | Pontos | Pontuação |
+|---|---:|---:|---:|---:|---:|
+| Brancas | 386 | 70 | 144 | 421/600 | 70,17% |
+| Pretas | 161 | 82 | 357 | 202/600 | 33,67% |
+| Total | 547 | 152 | 501 | 623/1 200 | 51,92% |
+
+As brancas marcaram 68,25% dos pontos. O ProbCut ganhou 23 pontos face ao controlo com cada cor. O pentanomial `[33, 49, 405, 65, 48]` corresponde a 113 pares ganhos, 405 empatados e 82 perdidos. Dos pares empatados, 386 tiveram uma vitória de cada motor e 19 tiveram dois empates. A pontuação equivale a uma estimativa de +13,32 Elo nesta amostra. A decisão segue os limites do SPRT.
+
+### Primeira decisão fora do livro
+
+Nas 600 aberturas, as brancas começaram a pesquisar com 5 100 ms após oito meios-lances. A última profundidade publicada antes de `bestmove` passou de 7,537 para 7,645 em média. Com ProbCut, o motor chegou mais fundo em 72 aberturas, à mesma profundidade em 520 e menos fundo em oito. Mudou o lance em 25. O tempo médio de `go` a `bestmove` passou de 527,3 para 534,0 ms. Esta comparação cobre apenas a primeira decisão e o tempo consumido também variou.
+
+### Validação do confronto
+
+Os oito hashes do manifesto coincidiram. Os registos confirmaram a rede, as opções UCI e a ausência de falhas de processo ou derrotas por tempo. A reprodução dos PGNs confirmou a legalidade, as aberturas com cores trocadas e a concordância com os resultados dos registos. Um segundo cálculo em precisão decimal reproduziu o LLR de cada lote com erro inferior a 10⁻¹³.
+
+Fairy e python-chess confirmaram os quatro finais com `0000` após explosão do rei preto, nas partidas 5, 25 e 26 do lote 4 e 28 do lote 9. Mantivemos os resultados. Excluir os três pares afetados daria LLR +2,377 e a mesma decisão.
+
 ## Verificações e reprodução
 
 Ryzen 5 3600XT, Free Pascal 3.2.2 Win64, `-B -Mdelphi -Rintel -O2`. Uma thread e 16 MiB de hash por motor. Os SHA-256 são os seguintes.
@@ -65,5 +87,5 @@ O ensaio em `build/search_probcut/smoke` confirmou a configuração do Cute Ches
 O [SPRT](tests/blast_sprt.py) compara `BoootProbCut=on` com `off` no mesmo executável, a 5+0.1. Usa até 600 pares de `build/search_blast/lichess-604.pgn`, cores trocadas, seis partidas simultâneas e lotes de 30 pares. Hipóteses de 0 e +10 Elo, erros de 5%, limites ±2,944. Sem cruzar um limite, o resultado fica inconclusivo. `BoootTime`, `BoootLMR`, `QuietHistory` e aspiração ficam ligados. `BoootCorrection`, `BoootSingular`, `BoootTTMove` e `BoootIIR` ficam desligados.
 
 ~~~cmd
-python Booot-chess-engine\tests\blast_sprt.py --option BoootProbCut --concurrency 6 --output build\search_probcut\sprt_01
+python Booot-chess-engine\tests\blast_sprt.py --option BoootProbCut --concurrency 6 --output build\search_probcut\sprt_02
 ~~~
