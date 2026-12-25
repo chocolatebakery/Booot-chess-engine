@@ -1762,7 +1762,7 @@ begin
   boootSharedTT := false;
   matePruning := false;
   reverseFutility := false;
-  nullMode := nmOff;
+  nullMode := nmOn;
   lateMode := lmOff;
   futilityMode := lmOff;
   deltaMode := lmOff;
@@ -1833,7 +1833,7 @@ begin
         SendLine('option name DeltaPruning type combo default off var off var audit var on');
         SendLine('option name FutilityPruning type combo default off var off var audit var on');
         SendLine('option name LateMovePruning type combo default off var off var audit var on');
-        SendLine('option name NullMovePruning type combo default off var off var audit var on');
+        SendLine('option name NullMovePruning type combo default on var off var audit var on');
         SendLine('option name ReverseFutility type check default false');
         SendLine('option name MateDistancePruning type check default false');
         SendLine('option name BlastWin type check default true');

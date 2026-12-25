@@ -1,5 +1,29 @@
 # Null Move Pruning no Booot-Atomic
 
+## Atualização de 25 de dezembro de 2026
+
+**Ativar NullMovePruning por defeito na pesquisa UCI Atomic.** A referência
+anterior é 8016581, preservada em `checkpoint/pre-nullmove-gen01-20261225`.
+Mantêm-se os modos off e audit. O datagen conserva a sua configuração.
+
+No [OpenBench #13](https://booot-bench.duckdns.org/test/13/), apenas variou
+NullMovePruning. Ambos os lados usaram a revisão 37f7cf21, Gen01 v00,
+uma thread, hash de 16 MiB, BlastWin, ReversibleTT, BoootTTMove,
+PersistentTT e GroupedTT ligados. O servidor aceitou H1 após 281 pares.
+Foram 261 vitórias, 224 derrotas e 77 empates (53,29%). O pentanomial
+[7, 24, 198, 29, 23] reproduz o LLR +2,9860 para 0 contra +20 nElo,
+acima do limite +2,9444. Estimativa descritiva de +22,91 Elo com intervalo
+de 95% de +7,16 a +38,74. Sem crashes ou derrotas por tempo reportados.
+
+O arquivo tem 574 partidas, com 287 aberturas distintas e cores invertidas.
+Todas foram reproduzidas em python-chess Atomic. Os clientes têm 214 e 360
+partidas no arquivo e 204 e 358 na contagem oficial. Os PGN não identificam
+exatamente os pares aceites. O LLR de todos os pares arquivados é +2,9855.
+Na primeira jogada após o livro, a profundidade média dos 287 pares passou
+de 7,93 para 9,16. Esta medição descreve apenas essa primeira decisão.
+
+## Ensaio histórico com a v17
+
 22 de dezembro de 2026. A [versão anterior](SEARCH_RFP_20261222.md) está preservada em `checkpoint/pre-nmp-20261222`, commit `077e39e`. O novo executável Win64 é `build/search_nmp/release/booot_atomic.exe`, SHA-256 `b197543efb1eefd0f4e238266e4ff1a3fa49458b7292cf64fab0cb4ca1f233da`.
 
 **Decisão após o SPRT — manter `NullMovePruning=off`.** O Booot pesquisou mais fundo no primeiro lance fora do livro, mas o ensaio com a v17 terminou inconclusivo ao atingir 600 pares. Conservamos os modos `audit` e `on` para reavaliação com uma nova rede. O datagen mantém a configuração anterior.

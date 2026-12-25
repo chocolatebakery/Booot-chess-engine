@@ -175,6 +175,7 @@ class PersistentTT(unittest.TestCase):
             s.send('setoption name ReversibleTT value true')
             s.send('setoption name BlastWin value true')
             s.send('setoption name BoootTTMove value true')
+            s.send('setoption name NullMovePruning value on')
             s.send('setoption name DeeperTT value all')
         for ply in range(1, 16, 2):
             position = ' '.join(GAME.split()[:3 + ply])

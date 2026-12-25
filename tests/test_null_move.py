@@ -15,7 +15,7 @@ class NullMove(unittest.TestCase):
         self.s = Session(ENGINE)
         self.addCleanup(self.s.close)
         options = self.s.setup()
-        self.assertIn('option name NullMovePruning type combo default off var off var audit var on',
+        self.assertIn('option name NullMovePruning type combo default on var off var audit var on',
                       options)
 
     def mode(self, mode):

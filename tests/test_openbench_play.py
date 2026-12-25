@@ -47,6 +47,8 @@ class Embedding(unittest.TestCase):
         external.send('setoption name BoootTTMove value true')
         external.send('setoption name PersistentTT value true')
         external.send('setoption name GroupedTT value true')
+        self.assertIn('option name NullMovePruning type combo default on var off var audit var on', options)
+        external.send('setoption name NullMovePruning value on')
         # First compare an untouched new build with the explicit winning setup.
         modes = [('true', 'true'), ('false', 'false'), ('true', 'false'),
                  ('false', 'true'), ('true', 'true')]
