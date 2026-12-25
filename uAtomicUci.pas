@@ -1771,7 +1771,7 @@ begin
   lateMode := lmOff;
   futilityMode := lmOff;
   deltaMode := lmOff;
-  iirMode := lmOff;
+  iirMode := lmOn;
   singularMode := lmOff;
   correctionMode := lmOff;
   probCutMode := lmOff;
@@ -1836,7 +1836,7 @@ begin
         SendLine('option name BoootProbCut type combo default off var off var audit var on');
         SendLine('option name BoootCorrection type combo default off var off var audit var on');
         SendLine('option name BoootSingular type combo default off var off var audit var on');
-        SendLine('option name BoootIIR type combo default off var off var audit var on');
+        SendLine('option name BoootIIR type combo default on var off var audit var on');
         SendLine('option name DeltaPruning type combo default off var off var audit var on');
         SendLine('option name FutilityPruning type combo default off var off var audit var on');
         SendLine('option name LateMovePruning type combo default off var off var audit var on');

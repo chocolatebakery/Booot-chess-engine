@@ -1,8 +1,9 @@
-"""Exercise Booot's PV and cut-node reductions with the v17 network."""
+"""Exercise Booot's PV and cut-node reductions with v17 and Gen01."""
+import hashlib
 import unittest
 
 from atomic_mate_probe import mates, mode_counters
-from atomic_pv_probe import START
+from atomic_pv_probe import NET, START
 from atomic_search_cost import positions
 from test_persistent_tt import ENGINE, Session
 
@@ -13,29 +14,40 @@ class BoootIIR(unittest.TestCase):
         self.s = Session(ENGINE)
         self.addCleanup(self.s.close)
         options = self.s.setup()
-        self.assertIn('option name BoootIIR type combo default off var off var audit var on', options)
+        self.assertIn('option name BoootIIR type combo default on var off var audit var on', options)
         self.assertIn('option name BoootTime type check default true', options)
         self.s.send('setoption name Hash value 16')
 
     def mode(self, mode):
         self.s.send('setoption name BoootIIR value ' + mode)
 
+    def test_default_is_active(self):
+        row = self.s.search(dict(positions())['opening_41'], 'go depth 8')
+        self.assertEqual(mode_counters(row, 'iir')['mode'], 2)
+
     def test_audit_and_reductions(self):
         # With iterative deepening most nodes have an ordering move.
-        # Use a depth where v17 actually encounters both sorts of TT miss.
-        for pos in (START, dict(positions())['opening_125']):
+        # Gen01 has no cut-node candidates in the depth 8 suite.
+        gen01 = hashlib.sha256(NET.read_bytes()).hexdigest().startswith('d79ee229')
+        cases = dict(positions())
+        go = 'go depth 11'
+        for pos in (cases['opening_41'], cases['opening_125'] if gen01 else START):
             with self.subTest(position=pos):
-                ref = self.s.search(pos, 'go depth 8')
+                self.mode('off')
+                self.s.send('ucinewgame')
+                ref = self.s.search(pos, go)
                 self.assertFalse(any(x.startswith('info string iir ') for x in ref['log']))
                 self.mode('audit')
-                audit = self.s.search(pos, 'go depth 8')
+                self.s.send('ucinewgame')
+                audit = self.s.search(pos, go)
                 for key in ('trace', 'pv', 'bestmove'):
                     self.assertEqual(audit[key], ref[key])
                 stats = mode_counters(audit, 'iir')
                 self.assertEqual((stats['mode'], stats['reduced']), (1, 0))
                 self.assertGreater(stats['pv'] + stats['cut'], stats['protected'])
                 self.mode('on')
-                row = self.s.search(pos, 'go depth 8')
+                self.s.send('ucinewgame')
+                row = self.s.search(pos, go)
                 stats = mode_counters(row, 'iir')
                 self.assertEqual(stats['mode'], 2)
                 self.assertGreater(min(stats['pv'], stats['cut'], stats['reduced']), 0)

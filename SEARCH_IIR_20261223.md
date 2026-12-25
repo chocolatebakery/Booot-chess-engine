@@ -1,5 +1,36 @@
 # Internal Booot Reductions in Atomic
 
+## Gen01 v00 decision
+
+[OpenBench test 21](https://booot-bench.duckdns.org/test/21/) compared
+`BoootIIR=on` and `off` on revision `79df514`. The candidate scored
+1,011 wins, 1,003 losses and 440 draws across 1,227 official pairs.
+Counts [24, 108, 958, 110, 27] give an LLR of −2.9824 below the
+−2.9444 boundary for [0, 20] nElo. The estimated difference was
++1.13 Elo (95% interval −4.57 to +6.83).
+
+The project adopted `BoootIIR=on` as the default for Atomic play after
+test 21 to retain the original Booot search policy at near parity.
+The SPRT accepted H0. The evidence allows both small gains and small
+losses. The singular extension experiment keeps IIR on for both sides.
+Reference search and datagen remain unchanged.
+
+All 2,492 archived games replayed with matching outcomes. The archive
+contained 19 additional pairs. Its 1,246 pairs gave a diagnostic estimate
+of +0.28 Elo. On the first move as White, IIR reached the same depth in
+1,193 pairs, a deeper iteration in 30 and a shallower iteration in 23.
+Only the server counts determine the SPRT decision.
+
+## Gen01 v00 screening
+
+At depth 8 on revision `79df514` with 16 MiB hash and a fresh game per
+search, IIR reduced nodes in 5 of 24 general positions. All 24 best moves
+matched. Total nodes fell from 4,311,485 to 4,292,342 (0.44%). No cut-node
+candidates appeared at that depth. The regression suite uses depth 11
+to exercise both PV and cut-node paths with current search defaults.
+
+## Historical v17 screening
+
 December 23, 2026. [reference with BoootTime](SEARCH_TIME_20261223.md) is in `checkpoint/pre-booot-iir-20261223`, commit `8b0211d`. Experimental Win64 Executable in `build/search_iir/release/booot_atomic.exe`, SHA-256 `82c1c6b0a984be3cd8a84091f41e486c18e852bbd7ab416136500a329d891389`.
 
 **Decision — Keep `BoootIIR=off` and `BoootTime=true`.** With the usual TT, the IIR only acted in seven of the 24 general positions to depth 8 and total work increased slightly. There is not enough signal to justify a SPRT now.
@@ -18,9 +49,9 @@ I kept the depth in the nodes with check, capture, promotion, en passant availab
 
 | BoootIIR | Behavior |
 |---|---|
-| `off` | Initial value. Preserve the approved search. |
+| `off` | Disable internal iterative reductions. |
 | `audit` | Counts opportunities and exclusions without reducing the tree. |
-| `on` | It applies the reduction of two plies to the eligible nodes. |
+| `on` | Default for Atomic play since test 21. It applies the reduction of two plies to the eligible nodes. |
 
 With `SearchDiagnostics=true`, the `info string iir` line shows TT's unplayed nodes that reach the threshold at `pv` and `cut`. The `protected` field counts tactical exclusions and `reduced` counts applied reductions. The counters cover all attempts and iterations of the search, including the work of parallel groups. The `audit` mode does not estimate the evaluation that would have been returned by the reduced tree.
 
