@@ -16,6 +16,12 @@ FPC_PLATFORM_FLAGS := -Fl$(dir $(FPC_GCC_CRT))
 endif
 endif
 
+# OpenBench play experiment on f7892e1. Keep DATAGEN on its original build.
+# Same bundle with the light RFP and history-independent scores removed.
+AUDIT_PLAY_FLAGS := -dATOMIC_P01_QUIET \
+    -dATOMIC_P02_ROOT -dATOMIC_P02_PV -dATOMIC_P02_SECOND -dATOMIC_P02_CUT \
+    -dATOMIC_P03_I16 -dATOMIC_P09_AGE -dATOMIC_P09_QS -dATOMIC_P23_SEECAPTURES
+
 .PHONY: all
 all:
 ifeq ($(OPENBENCH_DATAGEN),1)
@@ -23,7 +29,7 @@ ifeq ($(OPENBENCH_DATAGEN),1)
 else
 ifneq ($(strip $(EVALFILE)),)
 	$(PYTHON) embed_nnue.py "$(EVALFILE)"
-	$(FPC) $(FPC_PLATFORM_FLAGS) -B -Mdelphi -Rintel -O2 -dBOOOT_EMBEDDED_NNUE -o"$(EXE)" booot_atomic.dpr
+	$(FPC) $(FPC_PLATFORM_FLAGS) -B -Mdelphi -Rintel -O2 -dBOOOT_EMBEDDED_NNUE $(AUDIT_PLAY_FLAGS) -o"$(EXE)" booot_atomic.dpr
 else
 	$(error OpenBench play requires EVALFILE. Use OPENBENCH_DATAGEN=1 for generic DATAGEN)
 endif
