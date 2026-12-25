@@ -1,70 +1,70 @@
-# Reduções internas do Booot em Atomic
+# Internal Booot Reductions in Atomic
 
-23 de dezembro de 2026. A [referência com BoootTime](SEARCH_TIME_20261223.md) está em `checkpoint/pre-booot-iir-20261223`, commit `8b0211d`. Executável experimental Win64 em `build/search_iir/release/booot_atomic.exe`, SHA-256 `82c1c6b0a984be3cd8a84091f41e486c18e852bbd7ab416136500a329d891389`.
+December 23, 2026. [reference with BoootTime](SEARCH_TIME_20261223.md) is in `checkpoint/pre-booot-iir-20261223`, commit `8b0211d`. Experimental Win64 Executable in `build/search_iir/release/booot_atomic.exe`, SHA-256 `82c1c6b0a984be3cd8a84091f41e486c18e852bbd7ab416136500a329d891389`.
 
-**Decisão — manter `BoootIIR=off` e `BoootTime=true`.** Com a TT habitual, o IIR só atuou em sete das 24 posições gerais à profundidade 8 e o trabalho total aumentou ligeiramente. Não há sinal suficiente para justificar um SPRT agora.
+**Decision — Keep `BoootIIR=off` and `BoootTime=true`.** With the usual TT, the IIR only acted in seven of the 24 general positions to depth 8 and total work increased slightly. There is not enough signal to justify a SPRT now.
 
-## Regra original e adaptação
+## Original rule and adaptation
 
-O [programa de jogo do Booot](booot7.dpr#L77) liga o IIR. O [datagen original](uSearch.pas#L1410) desliga-o. Em [Search](uSearch.pas#L887), sem lance da TT e sem lance excluído, a redução interna tira dois meios-lances à profundidade do nó inteiro. O limiar é 3 numa janela de variante principal (PV) e 7 num nó onde se espera um corte (cut). O LMR continua a decidir separadamente quanto reduzir nos lances tardios.
+[Booot game program](booot7.dpr#L77) turns on the IIR. [original datagen](uSearch.pas#L1410) shuts it down. In [Search](uSearch.pas#L887), no TT move and no move excluded, the internal reduction takes two plies to the depth of the entire node. The threshold is 3 in a principal variation window (PV) and 7 in a node where a cut is expected. The LMR continues to decide separately how to reduce in late moves.
 
-O Atomic conserva os limiares e a propagação de `cut` na PVS. Na raiz, a primeira pesquisa começa com `cut=false` e as sondagens dos lances seguintes com `true`. Na árvore, uma tentativa reduzida por LMR espera corte, a sondagem de profundidade normal alterna a expectativa e a confirmação em janela completa volta a `false`. A raiz e a quiescência nunca recebem IIR. A [pesquisa de exclusão](SEARCH_SINGULAR_20261223.md) adicionada posteriormente também desativa o IIR durante toda a prova.
+Atomic retains the thresholds and the spread of `cut` in PVS. At the root, the first search begins with `cut=false` and the subsequent moves polls with `true`. In the tree, a reduced LMR attempt awaits cut, the normal depth probe alternates expectation and full window confirmation back to `false`. The root and the quiescence never receive IIR. The later added [search for exclusion](SEARCH_SINGULAR_20261223.md) also disables the IIR during the entire test.
 
-O [código Atomic](uAtomicSearchAdvanced.pas) exige pesquisa avançada com PVS, quiescência, NNUE e TT. Primeiro resolve posições terminais e consulta a TT à profundidade pedida. As sondagens isoladas de null move não usam IIR. Depois da redução, a pesquisa usa a profundidade efetiva para as restantes podas de lances, LMR, atualizações de histórico e gravação do score na TT. Um bit identifica a configuração de IIR para impedir a reutilização de scores incompatíveis. A entrada continua a ocupar 32 bytes.
+The [Atomic code](uAtomicSearchAdvanced.pas) requires advanced search with PVS, quiescence, NNUE and TT. First resolve terminal positions and consult the TT at the requested depth. The isolated probes of null move do not use IIR. After the reduction, the search uses effective depth for the remaining pruning of moves, MRLs, history updates and score recording in TT. A bit identifies the IIR configuration to prevent the reuse of incompatible scores. The entrance continues to occupy 32 bytes.
 
-Conservei a profundidade nos nós com xeque, captura, promoção, en passant disponível, ameaça imediata de explosão, reis adjacentes, limite de mate na janela ou contador da regra dos 50 lances a partir de 90. Exigi ainda duas escolhas legais e pelo menos duas peças além de rei e peões de cada lado. Estas proteções verificam a posição atual. Uma ameaça que só aparece depois de um lance silencioso pode continuar fora do horizonte.
+I kept the depth in the nodes with check, capture, promotion, en passant available, immediate threat of explosion, adjacent kings, matt limit in the window or counter of the rule of 50 moves from 90. I also demanded two legal choices and at least two pieces besides king and pawns on either side. These protections check the current position. A threat that only appears after a silent move can remain outside the horizon.
 
-## Modos UCI
+## UCI Modes
 
-| BoootIIR | Comportamento |
+| BoootIIR | Behavior |
 |---|---|
-| `off` | Valor inicial. Preserva a pesquisa aprovada. |
-| `audit` | Conta oportunidades e exclusões sem reduzir a árvore. |
-| `on` | Aplica a redução de dois meios-lances aos nós elegíveis. |
+| `off` | Initial value. Preserve the approved search. |
+| `audit` | Counts opportunities and exclusions without reducing the tree. |
+| `on` | It applies the reduction of two plies to the eligible nodes. |
 
-Com `SearchDiagnostics=true`, a linha `info string iir` mostra os nós sem lance da TT que atingem o limiar em `pv` e `cut`. O campo `protected` conta as exclusões táticas e `reduced` conta reduções aplicadas. Os contadores abrangem todas as tentativas e iterações da pesquisa, incluindo o trabalho dos grupos paralelos. O modo `audit` não estima a avaliação que teria sido devolvida pela árvore reduzida.
+With `SearchDiagnostics=true`, the `info string iir` line shows TT's unplayed nodes that reach the threshold at `pv` and `cut`. The `protected` field counts tactical exclusions and `reduced` counts applied reductions. The counters cover all attempts and iterations of the search, including the work of parallel groups. The `audit` mode does not estimate the evaluation that would have been returned by the reduced tree.
 
-## Resultados com a TT habitual
+## Results with the usual TT
 
-Rede v17, uma thread, TT fria de 16 MiB. A série geral à profundidade 8, os mates e os ensaios com orçamento fixo usam seis pares alternados depois do aquecimento. Os tempos são medianas das execuções sem diagnóstico. As profundidades 6 e 7 foram verificadas separadamente com diagnóstico.
+Network v17, one thread, TT cold 16 MiB. The general series at depth 8, matts and fixed-budget tests use six alternate pairs after heating. The times are median of undiagnosed executions. Depths 6 and 7 were separately verified with diagnosis.
 
-| Série | IIR desligado | IIR ligado |
+| Series | IIR off | IIR on |
 |---|---:|---:|
-| 24 posições gerais, profundidade 6 | 1 436 750 nós | 1 436 750 nós |
-| 24 posições gerais, profundidade 7 | 3 804 423 nós | 3 804 423 nós |
-| 24 posições gerais, profundidade 8 | 13 241 671 nós | 13 287 399 nós |
-| Tempo total à profundidade 8 | 17 545 ms | 17 720 ms |
-| 24 mates, profundidade 5 | 577 843 nós | 577 843 nós |
-| 30 000 nós por posição | profundidade média 5,375 | 5,375 |
-| 50 ms por posição | profundidade média 5,458 | 5,500 |
+| 24 general positions, depth 6 | 1 436 750 nodes | 1 436 750 nodes |
+| 24 general positions, depth 7 | 3 804 423 nodes | 3 804 423 nodes |
+| 24 general positions, depth 8 | 13 241 671 nodes | 13 287 399 nodes |
+| Total time at depth 8 | 17 545 ms | 17 720 ms |
+| 24 mates, depth 5 | 577 843 nodes | 577 843 nodes |
+| 30 000 nodes per position | average depth 5.375 | 5,375 |
+| 50 ms per position | average depth 5.458 | 5,500 |
 
-Com IIR à profundidade 8, houve 11 nós PV e 67 de corte sem lance da TT nos limiares previstos. As proteções excluíram 64, ficando 14 reduções. O total de nós aumentou 0,35%. A mediana das variações relativas do tempo dentro de cada par foi +1,11%, com valores entre −1,87% e +3,26%. O melhor lance coincidiu nas 24 posições. Só em `opening_125` mudaram a avaliação final (124 para 114) e a variante. As duas pesquisas escolheram `e2e3`.
+With IIR at depth 8, there were 11 PV nodes and 67 TT no-play cut in the predicted thresholds. Protections excluded 64, with 14 reductions. The total number of nodes increased by 0.35%. The median of relative time variations within each pair was: +1,11%, with values between −1,87% and +3,26%. The best move coincided in 24 positions. Only in `opening_125` changed the final evaluation (124 to 114) and the variant. The two searches chose `e2e3`.
 
-Nas profundidades 6 e 7, nos mates e com 30 000 nós não houve oportunidades. As 24 soluções de mate coincidiram em lance e distância, mas esses casos não exercitaram uma redução. O aquecimento com 50 ms também não registou oportunidades. A pequena diferença de profundidade com tempo fixo pode resultar da variação do tempo de execução.
+In depths 6 and 7, in mattes and with 30,000 nodes there were no opportunities. The 24 mate solutions coincided in play and distance, but these cases did not exercise a reduction. Heating at 50 ms also did not register opportunities. The small depth difference with fixed time may result from the variation in runtime.
 
-## Experiência com o lance da TT
+## Experiment with the TT move
 
-O [Booot original](uSearch.pas#L1028) só propõe um novo lance quando melhora alfa. Se nenhum lance o conseguir, [HashSave](uHash.pas#L135) conserva o lance anterior da mesma chave, se existir. O Atomic guarda o melhor lance pesquisado mesmo quando o valor final fica abaixo ou igual a alfa. Isso dá uma sugestão à iteração seguinte e pode impedir o IIR.
+[Original Booot](uSearch.pas#L1028) only proposes a new move when it improves alpha. If no move succeeds, [HashSave](uHash.pas#L135) retains the previous move of the same key if it exists. Atomic saves the best move researched even when the final value is below or equal to alpha. This gives a suggestion to the next iteration and can prevent the IIR.
 
-Para medir esta diferença, a cópia isolada `build/search_iir/alpha_move` passa `alphaMove` em vez de `bestMove` a `StoreTableMove` nos nós internos. Mantém a ordenação explícita da raiz. A experiência altera o lance disponível para ordenação, pelo que a comparação entre os dois binários também mede esse efeito. Para estimar o efeito do IIR dentro de cada política, compara-se `off` com `on` no mesmo executável.
+To measure this difference, the isolated copy `build/search_iir/alpha_move` passes `alphaMove` instead of `bestMove` to `StoreTableMove` in the internal nodes. Maintains explicit root ordering. The experience changes the move available for sorting, so the comparison between the two binaries also measures this effect. To estimate the effect of IIR within each policy, `off` is compared to `on` in the same executable.
 
-| Profundidade | TT habitual, IIR off | Lance que melhora alfa, IIR off | Variação sem IIR | Lance que melhora alfa, IIR on |
+| Depth | Normal TT, IIR off | Move improving alpha, IIR off | Difference without IIR | Move improving alpha, IIR on |
 |---|---:|---:|---:|---:|
 | 6 | 1 436 750 | 1 330 385 | −7,40% | 1 308 728 |
 | 7 | 3 804 423 | 3 739 664 | −1,70% | 3 717 489 |
 | 8 | 13 241 671 | 12 317 940 | −6,98% | 12 172 088 |
 
-São totais de nós nas mesmas 24 posições gerais. Na cópia isolada, o IIR atuou 8, 9 e 26 vezes, respetivamente. À profundidade 8, a redução adicional de nós pelo IIR foi de 1,18% sem mudar o melhor lance. A mudança da política da TT por si só alterou quatro melhores lances (`opening_78`, `opening_166`, `game_1_ply_16` e `endgame`). Conservou os lances e distâncias dos 24 mates à profundidade 5. A contagem de nós justifica testar a política da TT separadamente, com IIR desligado. A força de jogo continua por medir.
+They are total nodes in the same 24 general positions. In the isolated copy, the IIR acted 8, 9 and 26 times, respectively. At depth 8, the additional reduction of nodes by IIR was 1.18% without changing the best move. The change in TT policy itself changed four best moves (`opening_78`, `opening_166`, `game_1_ply_16` and `endgame`). He kept the moves and distances from the 24 mates to depth 5. The count of nodes justifies testing the TT policy separately, with IIR off. The game force remains unmeasured.
 
-## Validação
+## Validation
 
-A compilação de referência da experiência passou 27 programas Pascal e 66 testes Python em Win64. O bench manteve 197 326 nós. Com IIR desligado, as 24 posições gerais reproduziram todos os nós, scores, lances e variantes publicados pela versão anterior até à profundidade 6.
+The experience's reference compilation passed 27 Pascal programs and 66 Python tests in Win64. The benth kept 197 326 nodes. With IIR off, the 24 general positions reproduced all nodes, scores, moves and variants published by the previous version to depth 6.
 
-Os [testes Pascal](tests/test_deeper_tt.pas) forçam uma TT fria e verificam os limiares PV e cut, a profundidade armazenada, o isolamento de scores, a interrupção sem escrita incompleta e as proteções táticas. Os [testes UCI](tests/test_iir.py) comparam a auditoria com a pesquisa normal, reproduzem variantes legais e cobrem TT persistente, quatro threads, limite de nós, `stop` e o modo de referência.
+The [Pascal tests](tests/test_deeper_tt.pas) force a cold TT and check the PV and cut thresholds, stored depth, isolation of scores, incomplete unwritten interruption and tactical protections. The [UCI tests](tests/test_iir.py) compare the audit with the normal search, reproduce legal variants and cover persistent TT, four threads, node limit, `stop` and the reference mode.
 
-## Reprodução
+## Reproduction
 
-Executar na raiz do workspace e escolher um diretório de saída novo.
+Run at workspace root and choose a new output directory.
 
 ```powershell
 python Booot-chess-engine/tests/atomic_mate_probe.py build/search_iir/release/booot_atomic.exe build/search_iir/d8_repeat --option BoootIIR --general-depth 8

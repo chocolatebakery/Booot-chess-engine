@@ -1,98 +1,98 @@
-# Extensões singulares do Booot em Atomic
+# Singular extensions in Booot-Atomic
 
-23 de dezembro de 2026. A [referência anterior](SEARCH_TTMOVE_20261223.md) está em `checkpoint/pre-booot-singular-20261223`, commit `c43582d`. O executável Win64 está em `build/search_singular/candidate/booot_atomic.exe`, SHA-256 `c0affe435f11c1f433a12c7b7c581f9896a14ef96ad590e927d958ec7c11c59a`.
+December 23, 2026. [previous reference](SEARCH_TTMOVE_20261223.md) is in `checkpoint/pre-booot-singular-20261223`, commit `c43582d`. The Win64 executable is in `build/search_singular/candidate/booot_atomic.exe`, SHA-256 `c0affe435f11c1f433a12c7b7c581f9896a14ef96ad590e927d958ec7c11c59a`.
 
-**Decisão de 24 de dezembro de 2026 — manter `BoootSingular=off`.** O SPRT com a v17 a 5+0.1 aceitou H0 após 420 pares. A extensão marcou 46,90% e a pesquisa atingiu uma profundidade média inferior na primeira decisão fora do livro. Preservamos os três modos experimentais. A referência mantém `BoootTime=true`, `BoootIIR=off` e `BoootTTMove=false`.
+**Decision of 24 of December 2026 — keep `BoootSingular=off`.** SPRT with v17 to 5+0.1 accepted H0 after 420 pairs. The extension marked 46.90% and the search reached a lower average depth in the first decision out of the book. We've preserved all three experimental modes. The reference holds `BoootTime=true`, `BoootIIR=off` and `BoootTTMove=false`.
 
-## Regra original e limites em Atomic
+## Original rule and limits in Atomic
 
-O [Search original](uSearch.pas#L900) verifica se a tabela de transposição (TT) sugere um lance com avaliação exata ou limite inferior, fora dos valores de mate. A partir da profundidade D = 6, exige uma entrada com profundidade mínima D − 3. No [teste de singularidade](uSearch.pas#L950), retira esse lance e pesquisa as alternativas na mesma posição e à mesma distância da raiz. A profundidade da prova é `(D - 1) div 2` e a janela é `[B - 1, B]`, com `B = score da TT - D`. Se nenhuma alternativa atingir B, o lance é candidato a extensão.
+[Original Search](uSearch.pas#L900) verifies whether the transposition table (TT) suggests a move with an exact or lower limit, outside the mate values. From depth D = 6, requires a minimum depth entry D − 3. In [singularity test](uSearch.pas#L950), remove this move and search for alternatives in the same position and at the same distance from the root. The depth of the test is `(D - 1) div 2` and the window is `[B - 1, B]`, with `B = score da TT - D`. If no alternative hits B, the move is candidate for extension.
 
-A [implementação Atomic](uAtomicSearchAdvanced.pas) conserva esse teste e começa com **um meio-lance extra, no máximo uma vez por linha**. Um lance confirmado inicia o filho com profundidade D em vez de D − 1. Os irmãos conservam o orçamento de extensão. A raiz e a quiescência não iniciam provas. Ficaram para experiências separadas as extensões duplas, os cortes e reduções em caso de falha e a alteração de LMR para lances singulares silenciosos.
+[Atomic implementation](uAtomicSearchAdvanced.pas) conserves this test and starts with **an extra ply, at most once per line**. A confirmed move starts the child with depth D instead of D − 1. The brothers keep the extension budget. Root and quiescence don't start evidence. Double extensions, cuts and reductions in case of failure, and the modification of MRLs for unique silent moves were left for separate experiments.
 
-- A entrada tem de ser da pesquisa atual e corresponder à posição, histórico, regra dos 50 lances, rede, opções de pesquisa e disponibilidade de extensão. A prova exige PVS, quiescência, TT e NNUE. Uma sugestão de ordenação que substituiu o lance sem atualizar a avaliação não pode justificar uma extensão.
-- A prova exige um lance legal da TT em primeiro lugar. Exclui posições com explosão vencedora imediata, proximidade do limite de mate, contador de 50 lances a partir de 90 meios-lances ou falta de espaço na pilha. Uma defesa em xeque continua elegível.
-- O motor testa o resultado da posição com todos os lances legais antes da exclusão. Só exclui o lance indicado no primeiro nó da prova. Sem alternativas, devolve o limite inferior da janela à prova e pesquisa o único lance na posição real. Assim, a exclusão não inventa um empate ou um mate.
-- A pesquisa auxiliar recebe o histórico de repetição e o acumulador NNUE reais. Usa um estado privado sem TT, variante principal, atualizações de histórico, null move, reduções ou extensões recursivas. O custo conta para os limites de nós e tempo. Uma interrupção cancela a prova e propaga a paragem.
+- The input must be from the current search and correspond to the position, history, rule of 50 moves, neural network, search options and extension availability. The proof requires PVS, quiescence, TT and NNUE. A ordination suggestion that replaced the move without updating the evaluation cannot justify an extension.
+- The proof requires a legal move from TT first. Excludes positions with immediate winning explosion, mate limit proximity, 50-play counter from 90 plies or lack of stack space. A sheik defense remains eligible.
+- The engine tests the result of the position with all legal moves before deletion. Only deletes the move indicated in the first node of the test. Without alternatives, return the lower limit of the window to the test and search for the only move in the actual position. Thus, exclusion does not invent a draw or a mate.
+- The auxiliary search receives the actual NNUE repetition history and accumulator. Uses a private state without TT, principal variation, history updates, null moves, reductions or recursive extensions. The cost counts for the nodo limits and time. An interruption cancels the test and spreads the stop.
 
-## Modos UCI e diagnóstico
+## UCI modes and diagnosis
 
-| BoootSingular | Efeito |
+| BoootSingular | Effect |
 |---|---|
-| `off` | Referência sem provas de exclusão |
-| `audit` | Executa as provas e contabiliza os nós, mantendo a profundidade dos filhos |
-| `on` | Aplica a extensão aos lances confirmados |
+| `off` | Reference without proof of exclusion |
+| `audit` | Execute the evidence and count the nodes, maintaining the depth of the children |
+| `on` | Apply extension to confirmed moves |
 
-Com `SearchDiagnostics=true`, a linha `info string singular` indica o número de provas iniciadas (`attempts`), os nós auxiliares (`probe_nodes`), os testes positivos (`confirmed`), os casos sem alternativa legal (`forced`) e as extensões aplicadas (`extended`). Os contadores incluem as iterações, novas tentativas de aspiração e grupos paralelos. As árvores de `audit` e `on` podem divergir depois da primeira extensão.
+With `SearchDiagnostics=true`, the `info string singular` line indicates the number of tests started (`attempts`), auxiliary nodes (`probe_nodes`), positive tests (`confirmed`), cases without legal alternative (`forced`) and extensions applied (`extended`). Counters include iterations, new aspiration attempts and parallel groups. The trees of `audit` and `on` may diverge after the first extension.
 
-## Resultados com a v17
+## Results with v17
 
-Uma thread e 16 MiB de hash, TT fria por posição. A série geral à profundidade 7 foi medida em seis pares alternados depois do aquecimento. Os tempos são medianas das execuções sem diagnóstico. A profundidade 8 e os mates à profundidade 7 foram comparados separadamente com diagnóstico.
+One thread and 16 MiB of hash, TT cold by position. The general series at depth 7 was measured in six alternate pairs after heating. The times are median of undiagnosed executions. Depth 8 and mattes at depth 7 were compared separately with diagnosis.
 
-| Série | Desligado | Ligado |
+| Series | Off | On |
 |---|---:|---:|
-| Gerais, profundidade 7 | 3 804 423 nós | 4 562 531 nós |
-| Tempo total, profundidade 7 | 5 090 ms | 6 119 ms |
-| Gerais, profundidade 8 | 13 241 671 nós | 16 460 826 nós |
-| 24 mates, profundidade 7 | 16 018 372 nós | 16 018 682 nós |
-| 30 000 nós por posição | profundidade média 5,375 | 5,292 |
-| 50 ms por posição | profundidade média 5,500 | 5,417 |
+| General, depth 7 | 3 804 423 nodes | 4 562 531 nodes |
+| Full time, depth 7 | 5 090 ms | 6 119 ms |
+| General, depth 8 | 13 241 671 nodes | 16 460 826 nodes |
+| 24 mattes, depth 7 | 16 018 372 nodes | 16 018 682 nodes |
+| 30 000 nodes per position | average depth 5.375 | 5,292 |
+| 50 ms per position | average depth 5,500 | 5,417 |
 
-| Profundidade | Provas em on | Nós auxiliares | Extensões | Sem alternativa | Melhores lances diferentes |
+| Depth | Evidence on | Auxiliary nodes | Extensions | No alternative | Different best moves |
 |---|---:|---:|---:|---:|---:|
 | 7 | 697 | 67 878 | 174 | 1 | 4/24 |
 | 8 | 3 125 | 722 220 | 664 | 8 | 7/24 |
 
-À profundidade 7, o total de nós aumentou 19,93% e a variação mediana do tempo por par foi +20,24%. À profundidade 8, o aumento foi de 24,31% em nós. As provas de exclusão consumiram 722 220 dos 3 219 155 nós adicionais nessa série. O restante reflete as mudanças da árvore principal. Em `game_1_ply_16`, a profundidade 8 passou de 820 760 para 1 710 583 nós e o lance mudou de `g2g3` para `a1d1`.
+At depth 7, the total number of nodes increased 19.93% and the median variation of time per pair was +20.24%. At depth 8, the increase was 24.31% in nodes. Excluding tests consumed 722 220 of the 3 219 155 additional nodes in this series. The rest reflects the changes of the main tree. In `game_1_ply_16`, depth 8 went from 820 760 to 1 710 583 nodes and the move changed from `g2g3` to `a1d1`.
 
-## Correção e reprodução
+## Correction and reproduction
 
-O primeiro protótipo ocupava 33 bytes por entrada da TT e alterava a capacidade efetiva. Está separado em `build/search_singular/pilot_33byte`. A candidata usa sete bits para o contador de 50 lances, uma vez que o motor reconhece o empate a partir de 100 antes de consultar a TT. A entrada voltou a 32 bytes. Com a opção desligada, os nós, scores, lances e variantes publicados para as 24 posições gerais às profundidades 7 e 8 coincidiram com os da referência. Em `audit`, a variante e o score coincidiram e os nós extra corresponderam às provas.
+The first prototype occupied 33 bytes per TT input and altered the effective capacity. It's separated into `build/search_singular/pilot_33byte`. The candidate uses seven bits for the 50-play counter, since the engine recognizes the draw from 100 before consulting the TT. The entrance is back to 32 bytes. With the option turned off, the nodes, scores, moves and variants published for the 24 general positions at depths 7 and 8 coincided with those of the reference. In `audit`, the variant and score coincided and the extra nodes corresponded to the evidence.
 
-Os 24 mates à profundidade 7 mantiveram lance e distância. Houve seis provas nessa série e nenhuma extensão. Os [testes Pascal](tests/test_deeper_tt.pas) cobrem separadamente a defesa única `d7d6` depois de `e1f1`, uma alternativa suficiente, a explosão imediata, a validade da TT e a interrupção durante a exclusão. A defesa única recebeu uma extensão e reproduziu o score da referência com um meio-lance adicional. Os [testes UCI](tests/test_singular.py) cobrem auditoria, restrições de raiz, quatro threads, mudança de modo, limites e paragem. O bench manteve 197 326 nós.
+The 24 mates at depth 7 kept moving and away. There were six tests in this series and no extension. The [Pascal tests](tests/test_deeper_tt.pas) cover separately the `d7d6` single defense after `e1f1`, a sufficient alternative, immediate explosion, validity of TT and interruption during exclusion. The single defense received an extension and reproduced the reference score with an additional ply. The [UCI tests](tests/test_singular.py) cover audit, root restrictions, four threads, mode change, limits and stop. The benth kept 197 326 nodes.
 
-O ensaio em `build/search_singular/smoke` utilizou as quatro aberturas reservadas com cores trocadas. A opção ligada teve três vitórias, um empate e quatro derrotas. As oito partidas validaram o protocolo e ficam fora do teste de força.
+The `build/search_singular/smoke` test used the four reserved openings with changed colors. The on option had three wins, one draw and four losses. The eight games validated the protocol and stay out of the strength test.
 
-## SPRT de 24 de dezembro de 2026
+## SPRT of 24 December 2026
 
-O [SPRT](tests/blast_sprt.py) comparou `SingularOn` com `SingularOff` no mesmo executável do commit `2d9d407`, com a v17, 5+0.1, uma thread, 16 MiB de hash por motor e seis partidas simultâneas. Cada abertura de oito meios-lances foi jogada com as cores trocadas. A única opção diferente foi `BoootSingular`. O modelo pentanomial logístico compara H0 de 0 com H1 de +10 Elo, com erros de 5% e verificação a cada 30 pares, até 600 pares.
+[SPRT](tests/blast_sprt.py) compared `SingularOn` with `SingularOff` on the same `2d9d407` commit executable with v17, 5+0.1, one thread, 16 MiB hash per engine, and six simultaneous games. Each opening of eight plies was played with the colors changed. The only different option was `BoootSingular`. The logistic pentanomial model compares H0 from 0 to H1 from +10 Elo, with errors of 5% and verification every 30 pairs, up to 600 pairs.
 
-O LLR passou de −2,895 no lote 13 para **−3,086 no lote 14** e cruzou pela primeira vez o limite inferior de −2,944. O teste terminou com `accept_h0`. Os resultados estão em `build/search_singular/sprt_01/result.json`.
+The LLR went from −2,895 in lot 13 to **−3,086 in the lot 14** and crossed for the first time the lower limit of −2,944. The test ended with `accept_h0`. The results are in `build/search_singular/sprt_01/result.json`.
 
-| BoootSingular ligado | Vitórias | Empates | Derrotas | Pontos |
+| BoootSingular on | Wins | Draws | Losses | Points |
 |---|---:|---:|---:|---:|
-| Brancas | 201 | 55 | 164 | 54,40% |
-| Pretas | 145 | 41 | 234 | 39,40% |
+| White | 201 | 55 | 164 | 54,40% |
+| Black | 145 | 41 | 234 | 39,40% |
 | Total | 346 | 96 | 398 | 46,90% |
 
-O pentanomial foi `[62, 48, 231, 38, 41]`, de zero a dois pontos por par. A opção ligada venceu 79 pares, empatou 231 e perdeu 110. Em 226 dos pares empatados cada motor ganhou uma partida. Nos outros cinco houve dois empates. As brancas marcaram 57,50% no conjunto das 840 partidas.
+The pentanomial was `[62, 48, 231, 38, 41]`, from zero to two points per pair. The option on won 79 pairs, tied 231 and lost 110. In 226 of the pair tied each engine won a match. In the other five there were two draws. The White scored 57.50% in the 840 games set.
 
-Os 394 pontos da opção ligada correspondem a **−21,54 Elo observados**. Esta estimativa descreve a amostra no momento da paragem. A decisão do SPRT favorece 0 face a +10 Elo nestas condições. A dimensão exata da perda continua incerta.
+The 394 points of the enabled option correspond to **−21,54 Observed Elo**. This estimate describes the sample at the time of stopping. The SPRT decision favours 0 against +10 Elo in these conditions. The exact dimension of the loss remains uncertain.
 
-### Primeira decisão fora do livro
+### First decision out of the book
 
-As brancas tinham 5 100 ms nas duas partidas de cada abertura. Nos 420 pares, a última profundidade publicada antes de `bestmove` teve média de 7,33 com a extensão e 7,51 sem ela. Com a extensão, a pesquisa chegou mais fundo em 15 posições, à mesma profundidade em 319 e menos fundo em 86. O lance escolhido mudou em 62 posições.
+The White were 5 100 ms in the two games of each opening. In the 420 pairs, the last depth published before `bestmove` had an average of 7.33 with the extension and 7.51 without it. With the extension, the search came deeper in 15 positions, at the same depth in 319 and less deep in 86. The chosen move changed in 62 positions.
 
-O tempo médio entre `go` e `bestmove` passou de 575,9 para 641,0 ms e a mediana de 387,5 para 468,5 ms. O custo adicional observado a profundidade fixa também se manifesta nesta primeira decisão com relógio. A medição cobre apenas o primeiro lance das brancas e não permite atribuir todas as derrotas a esse custo.
+The mean time between `go` and `bestmove` increased from 575.9 to 641.0 ms and the median from 387.5 to 468.5 ms. The additional cost observed the fixed depth also manifests itself in this first decision with clock. The measurement only covers the first move of the White and does not allow all losses to be attributed to that cost.
 
-### Validação
+### Validation
 
-Os oito hashes do manifesto, as opções UCI, as aberturas, os lances dos PGNs e os resultados dos logs coincidiram. Um cálculo independente de alta precisão reproduziu o LLR dos 14 lotes. Não houve derrotas por tempo nem falhas de processo.
+The eight hashes of the manifesto, UCI options, openings, PGN moves and log results coincided. An independent high-precision calculation reproduced the LLR of the 14 batches. There were no time losses or process failures.
 
-- No lote 5, partidas 33 e 34, Fairy e python-chess confirmaram que `d3h7` era legal. Cada uma das 31 defesas permitia a explosão imediata do rei branco. As pretas venceram as duas partidas. Os avisos de variante sobre `f2h4` e `f8e8` também diziam respeito a lances legais.
-- No lote 10, partida 7, o rei preto já tinha explodido quando o Cute Chess registou `0000`. O resultado de 1–0 estava correto. A opção ligada ganhou ambas as partidas deste par.
+- In lot 5, games 33 and 34, Fairy and python-chess confirmed that `d3h7` was legal. Each of the 31 defenses allowed the immediate explosion of the white king. The Black won both games. The variant warnings about `f2h4` and `f8e8` also concerned legal moves.
+- In lot 10, match 7, the black king had already exploded when Cute Chess registered `0000`. The result of 1–0 was correct. The on option won both games in this pair.
 
-Mantivemos os dois pares. Como verificação adicional, excluí-los em conjunto daria LLR −3,190 e a mesma decisão.
+We kept both pairs. As additional verification, excluding them together would give LLR −3.190 and the same decision.
 
-## Reprodução
+## Reproduction
 
-Para repetir as medições com um diretório de saída novo, executar na raiz do workspace.
+To repeat measurements with a new output directory, run at the root of workspace.
 
 ```cmd
 python Booot-chess-engine\tests\atomic_mate_probe.py build\search_singular\candidate\booot_atomic.exe build\search_singular\d7_repeat --option BoootSingular --general-depth 7
 ```
 
-Para repetir o confronto numa pasta nova, usar o script do commit `2d9d407`. O script da experiência anterior está guardado em `build/search_singular/blast_sprt_before_singular.py` e no checkpoint Git.
+To repeat the match in a new folder, use the `2d9d407` commit script. The previous experience script is stored in `build/search_singular/blast_sprt_before_singular.py` and Git checkpoint.
 
 ```cmd
 python Booot-chess-engine\tests\blast_sprt.py --option BoootSingular --concurrency 6 --output build\search_singular\sprt_02

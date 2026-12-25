@@ -1,88 +1,88 @@
-# Histórico de correção do Booot em Atomic
+# Booot-Atomic Correction History
 
-24 de dezembro de 2026. **Manter `BoootCorrection=off`.** O SPRT com a Gen01 v00 aceitou H0 após 150 pares. A implementação experimental fica disponível nos três modos. O checkpoint `checkpoint/pre-booot-correction-20261224` aponta para `6995702`. O executável anterior continua em `build/search_singular/candidate/booot_atomic.exe`.
+December 24, 2026. **Keep `BoootCorrection=off`.** SPRT with Gen01 v00 accepted H0 after 150 pairs. Experimental implementation is available in all three modes. Checkpoint `checkpoint/pre-booot-correction-20261224` points to `6995702`. The previous executable continues in `build/search_singular/candidate/booot_atomic.exe`.
 
-## Rede de referência
+## Reference network
 
-Em `weather-factory/gen01_v00_vs_gen00_v17_01`, a Gen01 v00 fez 117 vitórias, um empate e duas derrotas (97,92%) contra a v17. Ganhou as 60 partidas de brancas e fez 57 vitórias, um empate e duas derrotas de pretas. O pentanomial foi `[0, 0, 2, 1, 57]`. O SPRT de 0 contra +20 Elo aceitou H1 com LLR +3,355. As 60 aberturas vieram de `atomic-p4-f12.epd`, a 5+0.1. Os hashes dos ficheiros coincidiram e os PGNs foram reproduzidos. As partidas terminaram por explosão, mate ou repetição.
+In `weather-factory/gen01_v00_vs_gen00_v17_01`, the Gen01 v00 made 117 wins, a draw and two losses (97.92%) against the v17. He won the 60 games of White and made 57 wins, a draw and two losses of Black. The pentanomial was `[0, 0, 2, 1, 57]`. SPRT 0 against +20 Elo accepted H1 with LLR +3,355. The 60 openings came from `atomic-p4-f12.epd`, to 5+0.1. The hashes of the files coincided and the PGNs were played. The games ended by explosion, kill or repeat.
 
-Esta comparação justifica mudar a rede nos testes de pesquisa seguintes. No confronto de correção, os dois lados usaram a mesma Gen01 v00. As experiências anteriores continuam associadas à v17.
+This comparison justifies changing the neural network in the following search tests. In the correction match, both sides used the same Gen01 v00. Previous experiences continue to be associated with v17.
 
-## Adaptação
+## Adaptation
 
-O [ScaleEval original](uSearch.pas#L254) soma três termos à avaliação. A [versão Atomic](uAtomicCorrection.pas) reutiliza `TCorrHist`, `CorrSize`, `CorrDiv`, `CorrLimit` e `CellGravity` de [uSort](uSort.pas). Usa os 15 bits baixos das chaves incrementais dos peões e das peças não peão de cada cor, com tabelas separadas pelo lado a jogar. As divisões inteiras são independentes.
+The [Original ScaleEval](uSearch.pas#L254) adds three terms to the evaluation. [Atomic version](uAtomicCorrection.pas) reuses `TCorrHist`, `CorrSize`, `CorrDiv`, `CorrLimit` and `CellGravity` of [uSort](uSort.pas). Uses the 15 bits of the incremental keys of pawns and non-peon pieces of each color, with tables separated by the side to play. The entire divisions are independent.
 
 ~~~text
-correção = (32 × peões) div 512
-         + (40 × peças brancas) div 512
-         + (40 × peças pretas) div 512
-bónus    = limitar((resultado − avaliação estática) × profundidade div 10, −128, +128)
+correction = (32 × pawns) div 512
+         + (40 × White pieces) div 512
+         + (40 × Black pieces) div 512
+bonus    = clamp((result − static evaluation) × depth div 10, −128, +128)
 ~~~
 
-- O modo `on` ajusta a avaliação estática da pesquisa principal e o stand pat da quiescência. O efeito máximo é de 112 centipeões. Mantém-se a saturação abaixo dos valores de mate. A rede e a avaliação UCI direta ficam intactas. A escala de `Rule50` do original constituiria outra experiência.
-- A atualização ocorre depois de uma pesquisa principal concluída, fora de xeque, com melhor lance silencioso. Exclui capturas, promoções, mates e nós sem lance pesquisado. Um limite inferior só permite subir a avaliação e um limite superior só permite descê-la. A quiescência consulta as tabelas sem as atualizar.
-- Uma explosão imediata disponível para qualquer dos lados ou `Rule50 >= 90` impede aplicar e atualizar a correção. Os testes de resultado terminal continuam a preceder a avaliação. As árvores auxiliares de null move e exclusão singular ficam isoladas.
-- Cada trabalhador mantém 384 KiB de tabelas durante as iterações e tentativas de aspiração de um `go`. Um novo `go` começa com tabelas vazias. Com a correção ativa, a TT persistente pode ordenar por lances anteriores, mas só aceita scores da pesquisa corrente. A entrada da TT mantém o tamanho original.
-- Em `audit`, o motor aprende a partir da avaliação sem correção e conta os ajustes possíveis. Em `off`, não aloca tabelas de correção. Com `SearchDiagnostics=true`, a linha `info string correction` apresenta `updates`, `hits` e `abs_sum` (soma dos valores absolutos das correções não nulas).
+- The `on` mode adjusts the static evaluation of the main search and the stand pat of the quiescence. The maximum effect is 112 centipawns. Sats are kept below matt values. The neural network and the direct UCI evaluation remain intact. The original `Rule50` scale would constitute another experience.
+- The update occurs after a main search completed, out of check, with best silent move. Delete captures, promotions, mattes and no-play nodes searched. A lower limit only allows to increase the evaluation and a higher limit only allows you to lower it. Quiescence consults the tables without updating them.
+- An immediate explosion available to either side or `Rule50 >= 90` prevents applying and updating the correction. Terminal result tests continue to precede the evaluation. Null auxiliary trees move and singular exclusion are isolated.
+- Each worker maintains 384 KiB of tables during the iterations and attempts of aspiration of a `go`. A new `go` starts with empty tables. With active correction, persistent TT may order by previous moves, but only accepts current search scores. The TT input keeps the original size.
+- In `audit`, the engine learns from the evaluation without correction and counts the possible adjustments. In `off`, do not allocate correction tables. With `SearchDiagnostics=true`, the line `info string correction` presents `updates`, `hits` and `abs_sum` (sum of absolute values of non-zero corrections).
 
-## Verificações e medições
+## Checks and measurements
 
-Ryzen 5 3600XT, Free Pascal 3.2.2 Win64, `-B -Mdelphi -Rintel -O2`. A pesquisa usa uma thread e 16 MiB de hash por motor. Os SHA-256 são os seguintes.
+Ryzen 5 3600XT, Free Pascal 3.2.2 Win64, `-B -Mdelphi -Rintel -O2`. The search uses one thread and 16 MiB of hash per engine. SHA-256 are as follows.
 
-| Ficheiro | SHA-256 |
+| File | SHA-256 |
 |---|---|
 | `build/search_correction/candidate/booot_atomic.exe` | `b54b5da22fe94003f5e92204b9f0cf7572040e0aa58c6d967fa3af19bc49a60c` |
 | `nets/gen01_v00.nnue` | `d79ee2299cfe36e4414994c40df470a97da780eaab4e5aa31eb505e2e07af31c` |
 
-O bench manteve 197 326 nós. Passaram 28 testes Pascal e 77 testes Python da suite habitual com a v17. Os quatro testes UCI de correção passaram também com a Gen01 v00, incluindo quatro threads, TT persistente, paragem e limites de nós.
+The benth maintained 197 326 nodes. They passed 28 Pascal tests and 77 Python tests of the usual suite with the v17. The four UCI correction tests also passed with the Gen01 v00, including four threads, persistent TT, stopping and nodes limits.
 
-À profundidade 7, `off` e `audit` reproduziram os scores, os nós e as variantes principais do executável anterior nas 24 posições gerais e nos 24 mates. Os ficheiros `general-*.json` e `mates-*.json` estão em `build/search_correction`.
+At depth 7, `off` and `audit` reproduced the scores, nodes and main variants of the previous executable in 24 general positions and 24 mates. The `general-*.json` and `mates-*.json` files are in `build/search_correction`.
 
-| Série com Gen01 v00 | Off | On |
+| Gen01 v00 Series | Off | On |
 |---|---:|---:|
-| Nós nas 24 posições gerais a profundidade 7 | 3 456 598 | 3 499 182 |
-| Nós nos 24 mates a profundidade 7 | 16 073 251 | 16 123 801 |
-| Nós nas 24 posições gerais a profundidade 6 | 1 082 493 | 1 029 592 |
-| Tempo mediano a profundidade 6 | 1 487 ms | 1 713 ms |
-| Profundidade média com 30 000 nós por posição | 5,54 | 5,54 |
-| Mediana da profundidade média com 50 ms por posição | 5,67 | 5,54 |
+| We in 24 general positions at depth 7 | 3 456 598 | 3 499 182 |
+| We in the 24 kill to depth 7 | 16 073 251 | 16 123 801 |
+| We in 24 general positions at depth 6 | 1 082 493 | 1 029 592 |
+| Median time to depth 6 | 1 487 ms | 1 713 ms |
+| Average depth of 30,000 knots per position | 5,54 | 5,54 |
+| Median average depth with 50 ms per position | 5,67 | 5,54 |
 
-À profundidade 7, o modo ativo fez 51 055 atualizações nas posições gerais. As 2 369 480 correções não nulas tiveram magnitude média de 19,0 centipeões. Mudou o lance em `opening_26` (g1f3 para f1b5), `opening_41` (b1a3 para g1h3) e `game_22` (f1e2 para d3d4). Conservou os lances e distâncias nos 24 mates.
+At depth 7, active mode made 51 055 updates in general positions. The 2 369 480 non-null corrections had an average magnitude of 19.0 centipawns. Changed the move to `opening_26` (g1f3 to f1b5), `opening_41` (b1a3 to g1h3) and `game_22` (f1e2 to d3d4). He kept the moves and distances in the 24 mattes.
 
-Os tempos em `build/search_correction/d6` usam seis pares alternados depois do aquecimento. A mediana das diferenças relativas foi +15,57% a profundidade 6 e +14,46% com 30 000 nós. Parte da série coincidiu com testes de regressão na mesma máquina. Estes tempos são indicativos. O ensaio de protocolo em `build/search_correction/smoke` terminou com três vitórias, um empate e quatro derrotas da opção ativa nas quatro aberturas reservadas. Fica fora do SPRT.
+`build/search_correction/d6` times use six alternate pairs after heating. The median of the relative differences was +15.57% depth 6 and +14.46% with 30,000 nodes. Part of the series coincided with regression tests on the same machine. These times are indicative. The `build/search_correction/smoke` protocol trial ended with three wins, one draw and four losses of the active option in the four reserved openings. Stay out of SPRT.
 
-## Resultado do SPRT de 24 de dezembro de 2026
+## The SPRT result of 24 December 2026
 
-O confronto em `build/search_correction/sprt_01` usou o executável do commit `1d7cc0e` nas duas configurações. Apenas `BoootCorrection` variou. O LLR acumulado dos cinco lotes de 30 pares foi −0,876, −1,751, −2,627, −2,439 e **−2,977**. No quinto lote cruzou o limite inferior de −2,944. O SPRT favoreceu H0 de 0 face a H1 de +10 Elo.
+The `build/search_correction/sprt_01` match used the `1d7cc0e` commit executable in both settings. Only `BoootCorrection` varied. The accumulated LLR of the five lots of 30 pairs was −0.876, −1.751, −2.627, −2.439 and **−2,977**. In the fifth lot crossed the lower limit of −2,944. The SPRT favored H0 from 0 to H1 from +10 Elo.
 
-| BoootCorrection ligado | Vitórias | Empates | Derrotas | Pontuação |
+| BoootCorrection on | Wins | Draws | Losses | Score |
 |---|---:|---:|---:|---:|
-| Brancas | 90 | 23 | 37 | 67,67% |
-| Pretas | 26 | 16 | 108 | 22,67% |
+| White | 90 | 23 | 37 | 67,67% |
+| Black | 26 | 16 | 108 | 22,67% |
 | Total | 116 | 39 | 145 | 45,17% |
 
-As brancas marcaram 72,50% no conjunto das 300 partidas. Cada motor jogou uma vez de cada cor na mesma abertura. O pentanomial `[9, 24, 108, 5, 4]` corresponde a 9 pares ganhos pela opção ligada, 108 empatados e 33 perdidos. Dos 108 pares empatados, 103 tiveram uma vitória de cada motor e cinco tiveram dois empates. Os 135,5 pontos em 300 partidas correspondem a −33,69 Elo observados. A paragem sequencial limita a precisão dessa estimativa.
+The White scored 72.50% in the set of 300 games. Each engine played once of each color in the same opening. The pentanomial `[9, 24, 108, 5, 4]` corresponds to 9 pairs earned by the linked option, 108 tied and 33 lost. Of the 108 pairs tied, 103 had a win from each engine and five had two draws. The 135.5 points in 300 games correspond to −33.69 Elo observed. The sequential stop limits the accuracy of this estimate.
 
-### Primeira decisão fora do livro
+### First decision out of the book
 
-Nas 150 aberturas, as brancas começaram com 5 100 ms após oito meios-lances. A última profundidade publicada antes de `bestmove` teve média de 7,43 com a correção e 7,52 sem ela. A opção ligada chegou mais fundo em 9 aberturas, à mesma profundidade em 119 e menos fundo em 22. Escolheu outro lance em 20. O tempo médio entre `go` e `bestmove` passou de 523,8 para 573,4 ms. Estes dados cobrem apenas a primeira decisão e não isolam o efeito do tempo do efeito da avaliação.
+At 150 openings, White began with 5 100 ms after eight plies. The last depth published before `bestmove` had an average of 7.43 with correction and 7.52 without it. The enabled option reached deeper in 9 openings, at the same depth in 119 and less deep in 22. Picked another move in 20. The mean time between `go` and `bestmove` increased from 523.8 to 573.4 ms. These data cover only the first decision and do not isolate the effect of the evaluation effect time.
 
-### Validação
+### Validation
 
-Os oito hashes do manifesto coincidiram. Os logs confirmaram a rede e as opções UCI. A reprodução dos PGNs confirmou os lances legais, as cores trocadas, as aberturas e os resultados das 300 partidas. Houve 135 mates, 126 explosões, 30 empates por repetição e nove pela regra dos 50 lances. Não houve derrotas por tempo nem falhas de processo. Um cálculo independente de alta precisão reproduziu o LLR dos cinco lotes.
+The eight hashes on the manifest match. The logs confirmed the neural network and UCI options. The reproduction of PGNs confirmed the legal moves, changed colors, openings and results of the 300 games. There were 135 mates, 126 explosions, 30 draws per repetition and nine by the 50-play rule. There were no losses by time or process failures. A high-precision independent calculation reproduced the LLR of the five lots.
 
-Nas partidas 25 e 26 do lote 4, o Cute Chess registou `0000` depois da explosão do rei preto na mesma posição. Fairy e python-chess confirmaram o resultado de 1–0. O par valeu um ponto a cada motor. Mantivemos o par e confirmámos que excluí-lo daria LLR −2,956, ainda abaixo do limite de H0.
+In the games 25 and 26 of lot 4, Cute Chess registered `0000` after the Black King's explosion in the same position. Fairy and python-chess confirmed the result of 1–0. The pair was worth a point to each engine. We kept the pair and confirmed that excluding it would give LLR −2,956, still below the H0 limit.
 
-## Reprodução no CMD
+## Reproducing the test in CMD
 
-Na raiz do workspace, para repetir as medições com um diretório novo, executar
+At the root of workspace, to repeat measurements with a new directory, run
 
 ~~~cmd
 set "BOOOT_TEST_NET=%CD%\nets\gen01_v00.nnue"
 python Booot-chess-engine\tests\atomic_mate_probe.py build\search_correction\candidate\booot_atomic.exe build\search_correction\d6_repeat --option BoootCorrection --general-depth 6
 ~~~
 
-O [SPRT](tests/blast_sprt.py) usa até 600 aberturas de `build/search_blast/lichess-604.pgn`, cores trocadas, 5+0.1, seis partidas simultâneas e lotes de 30 pares. Compara 0 com +10 Elo, com erros de 5%. Sem cruzar ±2,944 até 600 pares, o resultado fica inconclusivo. `BoootTime`, `BoootLMR`, `QuietHistory` e aspiração ficam ligados. `BoootSingular`, `BoootTTMove` e `BoootIIR` ficam desligados. Para repetir, usar uma pasta nova.
+The [SPRT](tests/blast_sprt.py) uses up to 600 openings of `build/search_blast/lichess-604.pgn`, changed colors, 5+0.1, six simultaneous games and lots of 30 pairs. Compare 0 to +10 Elo, with 5% errors. Without crossing ±2,944 up to 600 pairs, the result becomes inconclusive. `BoootTime`, `BoootLMR`, `QuietHistory` and aspiration stay on. `BoootSingular`, `BoootTTMove` and `BoootIIR` remain off. To repeat, use a new folder.
 
 ~~~cmd
 python Booot-chess-engine\tests\blast_sprt.py --option BoootCorrection --concurrency 6 --output build\search_correction\sprt_02

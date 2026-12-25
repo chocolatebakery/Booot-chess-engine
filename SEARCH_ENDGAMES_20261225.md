@@ -1,90 +1,60 @@
-# Finais Atomic do Booot
+# Atomic Endgames of Booot
 
-25 de dezembro de 2026. A referência anterior é `604da6b`. A opção UCI
-`AtomicEndgames` começa em `off`. Funciona em `SearchMode=atomic` e
-mantém o datagen e a pesquisa de referência intactos.
+December 25, 2026. The previous reference is `604da6b`. The UCI `AtomicEndgames` option starts in `off`. It works in `SearchMode=atomic` and keeps the datagen and reference search intact.
 
-| Modo | Avaliação |
+| Mode | Evaluation |
 |---|---|
-| `off` | Avaliação habitual |
-| `bitbase` | KPK e KQK por análise retrógrada |
-| `full` | Tabelas e ajustes experimentais para finais com mais material |
+| `off` | Usual assessment |
+| `bitbase` | KPK and KQK by retrograde analysis |
+| `full` | Tables and experimental adjustments for endgames with more material |
 
-## Arquitetura e regras
+## Architecture and rules
 
-[AtomicSpecialCases e AtomicEvaluateEnding](uAtomicEndgame.pas) seguem a
-separação entre reconhecimento e avaliação de [uEndgame](uEndgame.pas).
-A [tabela Atomic](uAtomicBitbase.pas) segue o princípio de [uKPK](uKPK.pas).
-Normaliza a cor forte para brancas e indexa os dois reis, a peça adicional,
-o tipo da peça e o turno. A primeira ativação gera a tabela em memória
-antes de arrancarem os workers. A tabela ocupa 1 MiB depois da construção.
-A mudança de modo invalida a TT e o modo integra a assinatura das pontuações.
+[AtomicSpecialCases and AtomicEvaluateEnding](uAtomicEndgame.pas) follow the separation between recognition and evaluation of [uEndgame](uEndgame.pas). [Atomic table](uAtomicBitbase.pas) follows the [uKPK](uKPK.pas) principle. It standardizes the strong color for White and indexes the two kings, the additional piece, the type of the piece and the turn. The first activation generates the table in memory before starting the workers. The table occupies 1 MiB after construction. The mode change invalidates TT and the mode integrates the signing of scores.
 
-O grafo parte dos mates. O atacante minimiza a distância e o defensor
-maximiza-a. Um único escape sem derrota forçada basta para segurar o empate.
-Os reis podem tocar-se e nunca capturam. A promoção a dama liga os grafos.
-As três subpromoções conduzem a material insuficiente segundo as regras
-do projeto. A pesquisa continua a verificar xeque-mate, afogamento,
-explosões, material insuficiente, repetições e relógio antes da avaliação.
+The graph comes from the mates. The attacker minimizes the distance and the defender maximizes it. A single escape without forced defeat is enough to hold the draw. Kings can touch and never capture. The queen's promotion connects the graphs. The three subpromotions lead to insufficient material according to the rules of the project. The search continues to verify checkmate, drowning, explosions, insufficient material, repetitions and clock before evaluation.
 
-A tabela fornece distância ao mate em meios-lances sem histórico. Em jogo
-a avaliação estática usa ±(12 000 − 10 × distância) cp ou zero. Só a pesquisa
-pode anunciar mate. Em KQK, se faltam menos meios-lances até à reclamação
-de empate do que até ao mate, a avaliação fica a zero. Em KPK, nesse caso,
-a avaliação volta à rede porque um lance de peão pode reiniciar o contador.
-O comando `eval` mostra separadamente o valor da rede e o do final.
+The table provides distance to mate in plies without history. At stake static evaluation uses ±(12,000 − 10 × distance) cp or zero. Only the search can announce mate. In KQK, if there are fewer plies left until the draw claim than until the mate, the evaluation is zero. In KPK, in this case, the evaluation returns to the neural network because a pawn move can restart the counter. The `eval` command shows separately the neural network value and the end value.
 
-## Referências comparadas nos repositórios locais
+## Compared references in local repositories
 
-- Fairy-Stockfish e MultiVariant, `src/endgame.cpp`. Os finais Atomic
-  MPvM e MQvM do Fairy correspondem a KPK e KQK. A tabela calcula as fugas
-  legais, incluindo casas de contacto ocupadas, em vez de estimar o
-  resultado pela distância dos reis. KXK aproveita a pressão na borda,
-  separação dos reis e composição das peças. KNK, KBK, KRK e KNNK
-  continuam em [uAtomicOutcome](uAtomicOutcome.pas).
-- Atomkraft, `endgame.cpp`. KRRK, KRBK e KRNK entram em KXK. KQKP,
-  KQPKP e KRPKP têm ajustes próprios. O peão forte bloqueado em a3, d3,
-  e3, h3, d4 ou e4 em KRPKP aproxima a avaliação de zero. As estruturas
-  são espelhadas para as pretas. O próprio código antigo aponta exceções
-  às vitórias por material. O Booot não adjudica estes finais.
-- Atomic-Stockfish, `src/evaluate.cpp` e `src/api/atomic_outcome.cpp`.
-  Aproveitámos a redução do valor heurístico à medida que o contador
-  se aproxima dos 100 meios-lances. Há diferenças nos critérios de material
-  insuficiente, nomeadamente KRK. Prevalecem as regras existentes do Booot.
+- Fairy-Stockfish and MultiVariant, `src/endgame.cpp`. The Atomic Finals
+  Fairy MPvM and MQvM match KPK and KQK. Table calculates leaks
+  legal, including occupied contact squares, rather than estimating the
+  result by the distance of the kings. KXK takes advantage of the pressure on the edge,
+  separation of kings and composition of parts. KNK, KBK, KRK and KNNK
+  They're still on [uAtomicOutcome](uAtomicOutcome.pas).
+- Atomkraft, `endgame.cpp`. KRRK, KRBK and KRNK enter KXK. KQKP,
+  KQPKP and KRPKP have their own settings. Strong pawn locked in a3, d3,
+  e3, h3, d4 or e4 in KRPKP approximates the evaluation of zero
+  are mirrored for Black. The old code itself points to exceptions
+  Booot doesn't award these endgames.
+- Atomic-Stockfish, `src/evaluate.cpp` and `src/api/atomic_outcome.cpp`.
+  We have approved the reduction of the heuristic value as the counter
+  is approaching the 100 plies. There are differences in material criteria
+  Insufficient, in particular KRK. Existing Booot rules prevail.
 
-O modo `full` move a avaliação neuronal um quarto da diferença até ao
-alvo heurístico, limitado a 150 cp por posição. Ignora esse ajuste em xeque,
-com explosão imediata para qualquer lado ou com o peão fraco na sétima.
-Estes coeficientes são experimentais. Finais sem padrão mantêm a NNUE.
+The `full` mode moves the neuronal evaluation one-quarter of the difference to the heuristic target, limited to 150 cp per position. Ignore this check fit, with immediate explosion anywhere or with a weak pawn on the seventh. These coefficients are experimental. Unstandarded endings keep the NNUE.
 
-## Verificação
+## Verification
 
-O [teste exaustivo](tests/test_atomic_bitbase.pas) percorre os 1 048 576
-índices. Verifica as posições inválidas e, para cada posição válida,
-recalcula o resultado a partir de todos os sucessores gerados pelo
-Booot com make/unmake. Conta mates atuais entre as vitórias do lado forte.
+The [comprehensive test](tests/test_atomic_bitbase.pas) runs through the 1 048 576 indexes. Check invalid positions and for each valid position recalculate the result from all successors generated by Booot with make/unmake. It counts current mattes among the wins on the strong side.
 
-| Material | Vitórias | Empates | Maior distância |
+| Material | Wins | Draws | Longer distance |
 |---|---:|---:|---:|
 | KPK | 60 918 | 309 362 | 23 |
 | KQK | 294 160 | 126 372 | 22 |
 
-Nos 1 194 PGN disponíveis do [teste #14](SEARCH_COMBINED_20261225.md),
-55 partidas chegaram a KPK ou KQK antes de um lance. O teste local usou
-a Gen01 v00, profundidade 4, uma thread, TT não persistente, uma ocorrência
-por posição com contador inferior a 75 e sem histórico anterior.
-A própria tabela classificou a posição antes e depois do lance escolhido.
+In the 1 194 PGN available from [test #14](SEARCH_COMBINED_20261225.md), 55 games reached KPK or KQK before a move. The local test used Gen01 v00, depth 4, one thread, non-persistent TT, an occurrence per position with a counter below 75 and no previous history. The table itself ranked the position before and after the chosen move.
 
-| Modo | Distância ótima ou empate preservado | Vitória perdida | Empate perdido | Outra distância |
+| Mode | Optimal distance or preserved draw | Victory lost | Lost draw | Another distance |
 |---|---:|---:|---:|---:|
 | off | 1 622 | 52 | 104 | 78 |
 | bitbase | 1 856 | 0 | 0 | 0 |
 
-As posições da mesma partida estão relacionadas. Esta comparação mede
-decisões locais segundo a tabela. A força em Elo e o efeito adicional
-de `full` continuam por medir.
+The positions of the same match are related. This comparison measures local decisions according to the table. Elo strength and the additional effect of `full` remain to be measured.
 
-Exemplo de defesa em que as pretas podem salvar o empate com a6b5.
+Example of defense in which Black can save the draw with a6b5.
 
 ```text
 uci
@@ -95,9 +65,7 @@ eval
 go depth 4
 ```
 
-Para reproduzir a partir da pasta do motor, usar FPC e Python com
-python-chess. Definir `BOOOT_TEST_ENGINE` e `BOOOT_TEST_NET` para o
-executável e a rede. O último comando requer o arquivo PGN do OpenBench.
+To play from the engine folder, use FPC and Python with python-chess. Set `BOOOT_TEST_ENGINE` and `BOOOT_TEST_NET` for the executable and neural network. The last command requires OpenBench PGN file.
 
 ```text
 fpc -B -Mdelphi -Rintel -O2 -Fu. tests/test_atomic_bitbase.pas

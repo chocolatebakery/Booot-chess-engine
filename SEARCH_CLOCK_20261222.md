@@ -1,40 +1,40 @@
-# Precisão do relógio UCI no Windows
+# Accuracy of the UCI clock on Windows
 
-22 de dezembro de 2026. A referência é a [TT-4](SEARCH_TT4_20261222.md), preservada em `checkpoint/pre-clock-20261222` no commit `ae0dbcf`. O novo binário Win64 está em `build/search_clock/release/booot_atomic.exe`, SHA-256 `c41b4406ab16dd9e3a710d68cddd790115165aac01f4428e98e1fa2fab524076`.
+December 22, 2026. The reference is [TT-4](SEARCH_TT4_20261222.md), preserved in `checkpoint/pre-clock-20261222` in the `ae0dbcf` commit. The new Win64 binary is in `build/search_clock/release/booot_atomic.exe`, SHA-256 `c41b4406ab16dd9e3a710d68cddd790115165aac01f4428e98e1fa2fab524076`.
 
-## Diagnóstico e decisão
+## Diagnosis and decision
 
-O contador `GetTickCount64` avançou 12 vezes em saltos de 15 ms e 20 vezes em saltos de 16 ms numa amostra local. Um prazo de 50 ms exigia quatro saltos. O motor reportava 62 ou 63 ms, embora o tempo até à resposta variasse com o instante em que começava o primeiro salto.
+The `GetTickCount64` counter advanced 12 times in jumps of 15 ms and 20 times in jumps of 16 ms on a local sample. A 50 ms deadline required four jumps. The engine reported 62 or 63 ms, although the time to response varied with the moment when the first jump began.
 
-A correção fica ativa no Windows. [uAtomicClock.pas](uAtomicClock.pas) lê `QueryPerformanceCounter` e guarda a frequência uma vez. O comando `go` fixa a origem antes de filtrar os lances permitidos e criar o worker. Todos os grupos comparam o mesmo prazo em unidades do contador. A conversão do orçamento arredonda para cima e os relatórios usam milissegundos inteiros decorridos. Quando não há prazo, a pesquisa continua a verificar `stop` sem consultar o relógio por nó.
+The fix is enabled in Windows. [uAtomicClock.pas](uAtomicClock.pas) reads `QueryPerformanceCounter` and saves the frequency once. The `go` command fixes the source before filtering allowed moves and creating the worker. All groups compare the same term in counter units. Conversion of the budget round upwards and reports use full milliseconds elapsed. When there is no deadline, the search continues to check `stop` without checking the clock by node.
 
-O [Booot original](uUci.pas) calcula o orçamento e a reserva conforme o controlo de tempo. Esta etapa preserva a fórmula do Atomic e os contratos de `movetime`, `nodes`, `infinite` e `stop`. Reservas de comunicação e `movestogo` ficam para a experiência de gestão de tempo. O caminho Linux conserva `GetTickCount64` do FPC. Só estava disponível o compilador Win64.
+The [Original Booot](uUci.pas) calculates the budget and reserve according to time control. This step preserves the Atomic formula and contracts of `movetime`, `nodes`, `infinite` and `stop`. Communication reserves and `movestogo` stay for the time management experience. The Linux path saves `GetTickCount64` from FPC. Only Win64 compiler was available.
 
-## Medições
+## Measurements
 
-FPC 3.2.2 em Win64, v17, posição inicial, 16 MiB de hash, `PersistentTT=false`, diagnósticos ativos. Um processo por versão, um par de aquecimento seguido de 12 pares em ordem alternada por condição. O tempo externo usa `time.perf_counter()` desde o envio de `go` até à leitura de `bestmove`. Inclui a comunicação local e a paragem das tarefas. O interno vem de `info string search end`.
+FPC 3.2.2 in Win64, v17, initial position, 16 MiB of hash, `PersistentTT=false`, active diagnoses. One process per version, a pair of heating followed by 12 pairs in alternating order per condition. External time uses `time.perf_counter()` from sending `go` to reading `bestmove`. It includes local communication and the stopping of tasks. The intern comes from `info string search end`.
 
-| Threads | Pedido | Interno TT-4 | Interno novo | Mediana externa TT-4 | Mediana externa nova |
+| Threads | Request | Internal TT-4 | New internal | External media TT-4 | New external media |
 |---:|---|---:|---:|---:|---:|
 | 1 | 5 ms | 15–16 | 5 | 9,20 | 5,11 |
 | 1 | 20 ms | 31–32 | 20 | 24,61 | 20,14 |
 | 1 | 50 ms | 62–63 | 50 | 56,74 | 50,16 |
 | 1 | 100 ms | 109–110 | 100 | 107,38 | 100,14 |
-| 1 | 900 ms + 40 ms de incremento | 62–63 | 50 | 56,62 | 50,14 |
+| 1 | 900 ms + 40 ms increment | 62–63 | 50 | 56,62 | 50,14 |
 | 4 | 50 ms | 62–63 | 50 | 56,40 | 50,78 |
-| 4 | 900 ms + 40 ms de incremento | 62–63 | 50 | 55,32 | 50,79 |
+| 4 | 900 ms + 40 ms increment | 62–63 | 50 | 55,32 | 50,79 |
 
-Na sequência de 33 posições das pretas usada na TT-4, repetida com e sem persistência, todas as 66 pesquisas reportaram 50 ms. O maior tempo externo foi 50,26 ms. Os resultados dependem da carga da máquina.
+Following 33 Black positions used in TT-4, repeated with and without persistence, all 66 searches reported 50 ms. The longest external time was 50.26 ms. The results depend on the load of the machine.
 
-Com 120 000 nós e uma thread, a mediana das diferenças percentuais emparelhadas de tempo foi +0,33% sem prazo e −0,03% com um prazo de 10 segundos. As duas versões coincidiram nos nós, scores, lances e PV de todas as iterações concluídas. Estes ensaios medem precisão e custo. A força de jogo continua por medir.
+With 120 000 nodes and one thread, the median percentage differences paired in time was +0.33% without time and −0.03% with a 10-second deadline. The two versions coincided in the nodes, scores, moves and PV of all iterations completed. These tests measure accuracy and cost. The game force remains unmeasured.
 
-**Limite de 1 ms.** Com uma thread e 16 MiB de TT nova por pesquisa, a resposta demorou 3,16 ms na mediana. Baixou para 1,10 ms com 1 MiB e 1,11 ms com 16 MiB já alocados e persistentes. A alocação da TT pode consumir todo o orçamento antes da primeira iteração. As políticas de memória e o datagen permanecem iguais.
+**Limit of 1 Ms.** With one thread and 16 MiB of new TT per search, the response took 3.16 ms in the median. It dropped to 1.10 ms with 1 MiB and 1.11 ms with 16 MiB already allocated and persistent. The allocation of TT can consume the entire budget before the first iteration. Memory policies and datagen remain the same.
 
-## Validação
+## Validation
 
-Passaram 25 programas Pascal e 38 testes Python. O perft inicial a profundidade 4 manteve 197 326 nós. A pesquisa coincidiu com a TT-4 em 24 posições a profundidade 5. Os testes novos cobrem monotonicidade, conversão até 2 147 483 647 ms, prioridades dos limites UCI, ambos os lados, tempos de iteração e paragem com uma e quatro threads.
+They passed 25 Pascal programs and 38 Python tests. The initial perft to depth 4 maintained 197 326 nodes. The search coincided with TT-4 in 24 positions at depth 5. The new tests cover monotonicity, conversion up to 2 147 483 647 ms, UCI limit priorities, both sides, iteration times and stopping with one and four threads.
 
-Os registos finais estão em `build/search_clock/final`. Para repetir a medição na raiz do workspace, usar uma pasta de saída nova.
+The final records are in `build/search_clock/final`. To repeat the measurement at the root of workspace, use a new output folder.
 
 ```powershell
 $p = 'Booot-chess-engine/tests'

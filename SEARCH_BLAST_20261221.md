@@ -1,91 +1,91 @@
-# Etapa 3 · Ameaças de explosão
+# Step 3 · Explosion threats
 
-21 de dezembro de 2026 · Referência `53f35f9` preservada em `checkpoint/pre-blast-20261221`. O binário de jogo anterior é o da [etapa 2](SEARCH_COST_20261221.md).
+December 21, 2026 · `53f35f9` reference preserved in `checkpoint/pre-blast-20261221`. Previous game binary is [step 2](SEARCH_COST_20261221.md).
 
-**Decisão** — Manter as três opções desligadas por defeito. O SPRT de `BlastWin` terminou inconclusivo. Reavaliar com a próxima rede própria. A [TT-2](SEARCH_TT_20261221.md) é a próxima candidata a confronto separado.
+**Decision** — Keep the three options off by default. The `BlastWin` SPRT ended inconclusive. Reevaluate with the next Booot network. [TT-2](SEARCH_TT_20261221.md) is the next candidate for separate match.
 
-## Confronto de BlastWin com a v17
+## BlastWin's match with v17
 
-Em 600 pares, `BlastWin=true` obteve **544 vitórias, 128 empates e 528 derrotas**, ou 50,67%. De brancas fez 345 V, 72 E e 183 D. De pretas fez 199 V, 56 E e 345 D. As brancas somaram 62,83% no conjunto das partidas. Cada abertura foi jogada pelas duas configurações com cores invertidas.
+In 600 pairs, `BlastWin=true` obtained **544 wins, 128 draws and 528 losses**, or 50.67%. As White it recorded 345 wins, 72 draws and 183 losses. As Black it recorded 199 wins, 56 draws and 345 losses. The White totaled 62.83% in the set of games. Each opening was played by the two settings with colors reversed.
 
-Pentanomial por pontos do lado ON, de 0 a 2 em passos de 0,5, igual a `[44, 47, 407, 53, 49]`. O SPRT logístico tinha H0 de 0 e H1 de +10 Elo, erros de 5%, verificação a cada lote de 30 pares e teto de 600 pares. O LLR final de −0,092 ficou entre −2,944 e +2,944. A estimativa descritiva é +4,6 Elo, com intervalo de 95% aproximado de −7,7 a +17,0 pela variância dos pares. Não houve decisão estatística.
+Pentanomial by points on the ON side, from 0 to 2 in steps of 0.5, equal to `[44, 47, 407, 53, 49]`. The logistic SPRT had H0 of 0 and H1 of +10 Elo, errors of 5%, verification to each batch of 30 pairs and ceiling of 600 pairs. The final LLR of −0.092 was between −2.944 and +2.944. The descriptive estimate is +4.6 Elo, with an approximate 95% interval of −7.7 to +17.0 by the variance of the pairs. There was no statistical decision.
 
-Cute Chess local, 6 partidas simultâneas a `5+0.1`, 1 thread e 16 MiB de hash por motor. Ambos usaram o executável `37262d9`, a v17 `04B2F8D9`, pesquisa Atomic, LMR do Booot e QuietHistory. Killers, BlastLMR e BlastQ ficaram desligados. Os logs confirmam as opções e a rede. As 1 200 partidas foram reproduzidas e os resultados dos PGN conferidos com os logs.
+Cute Chess local, 6 simultaneous games to `5+0.1`, 1 thread and 16 MiB of hash per engine. Both used the `37262d9` executable, the v17 `04B2F8D9`, Atomic search, Booot LMR and QuietHistory. Killers, BlastLMR and BlastQ were shut down. The logs confirm the options and neural network. The 1,200 games were played and the PGN results checked with the logs.
 
-As aberturas vieram do [arquivo público Atomic do Lichess de janeiro de 2016](https://database.lichess.org/atomic/lichess_db_atomic_rated_2016-01.pgn.zst). O extrator escolhe 604 posições distintas após oito meios-lances, ratings de pelo menos 1800 de ambos os lados, término normal, sem título BOT declarado, xeque direto ou captura explosiva vencedora no fim do prefixo. Só as primeiras 600 entraram no teste. As restantes quatro serviram para verificação prévia. Estes PGN ficam fora do treino.
+The openings came from [Atomic Public Archive of the January Lichess 2016](https://database.lichess.org/atomic/lichess_db_atomic_rated_2016-01.pgn.zst). The extractor chooses 604 distinct positions after eight plies, ratings of at least 1800 on both sides, normal end, untitled BOT declared, direct check or explosive capture winning at the end of the prefix. Only the first 600 entered the test. The remaining four served for prior verification. These PGN stay out of practice.
 
-### Divergência do Cute Chess
+### Cute Chess Divergence
 
-O lote 5 parou na validação da partida 33. O Cute Chess declarou `d3h7` ilegal em `r1b1k1nr/pppp1ppp/2n1p3/2b1P3/5q2/3B1N2/PPPP1PPP/RNBQ1K1R w kq - 3 6`. Fairy e python-chess concordaram nas 31 jogadas legais, incluindo `d3h7`, e nas respostas legais após cada alternativa. Todas permitem uma explosão imediata do rei branco. Para `d3h7` a resposta é `c5f2`. O resultado original de 0–1 foi preservado. Na partida 34 as pretas também ganharam, pelo que o par valeu um ponto a cada configuração. Nenhum par foi substituído. Não houve casos `0000`.
+Lot 5 stopped in the validation of departure 33. Cute Chess declared `d3h7` illegal on `r1b1k1nr/pppp1ppp/2n1p3/2b1P3/5q2/3B1N2/PPPP1PPP/RNBQ1K1R w kq - 3 6`. Fairy and python-chess agreed on 31 legal moves, including `d3h7`, and legal responses after each alternative. They all allow an immediate explosion of the white king. For `d3h7` the answer is `c5f2`. The original result of 0–1 has been preserved. In match 34 the Black also won, so the pair earned a point for each configuration. No pair has been replaced. There were no `0000` cases.
 
-A regra de verificação desta divergência foi introduzida após o incidente. Os manifestos original e revisto estão em `build/search_blast/sprt_01`, juntamente com os logs, PGN e `result.json`. Só mudou o verificador. A retoma revalidou os lotes anteriores e manteve todos os parâmetros. Os quatro casos de regressão estão em `tests/test_blast_sprt.py`.
+The rule of verification of this divergence was introduced after the incident. The original and revised manifests are in `build/search_blast/sprt_01`, along with the logs, PGN and `result.json`. You just changed the checker. The recovery revalidated the previous batches and maintained all parameters. The four regression cases are in `tests/test_blast_sprt.py`.
 
-### Reproduzir o confronto
+### Move Match
 
-Com o arquivo descomprimido em `build/search_blast`, o extrator usa a semente 20261221 e produz o livro de SHA-256 `d4bdc7ff74ec58bff06ddf6d541e62990d9daf98152c4b574e4fbf1c4305f256`. Executar a primeira linha apenas se o livro ainda não existir. O runner depende do modelo pentanomial e do verificador em `weather-factory`, do Fairy local, da v17 e do executável original desta etapa. Usar `--resume` apenas para retomar uma pasta existente após um lote completo.
+With the file decompressed in `build/search_blast`, the extractor uses the seed 20261221 and produces the book of SHA-256 `d4bdc7ff74ec58bff06ddf6d541e62990d9daf98152c4b574e4fbf1c4305f256`. Run the first line only if the book does not yet exist. The runner depends on the pentanomial model and the checker in `weather-factory`, the local Fairy, v17 and the original executable of this step. Use `--resume` only to resume an existing folder after a full batch.
 
 ```powershell
 python Booot-chess-engine/tests/blast_openings.py build/search_blast/lichess_db_atomic_rated_2016-01.pgn build/search_blast/lichess-604.pgn
 python Booot-chess-engine/tests/blast_sprt.py --output build/search_blast/sprt_repeat --concurrency 6
 ```
 
-## Semântica
+## Semantics
 
-- `AtomicInCheck` continua a representar xeque direto. Em `uAtomicBlast.pas`, uma ameaça é uma captura que pode explodir o rei adversário e deixar o próprio rei no tabuleiro. A classificação tática é independente de relógios e repetições. A pesquisa resolve primeiro os terminais.
-- `AtomicHasWinningCapture` procura alvos adversários adjacentes ao rei adversário e fora do alcance da explosão do próprio rei. Um atacante que deixe o seu rei sob ataque direto pode ganhar se a explosão acabar imediatamente a partida. A captura en passant usa a casa de destino vazia como centro. A função devolve um lance testemunha. Na pesquisa, `AtomicWinningCaptureInList` reutiliza as capturas já validadas e mantém a ordem e a promoção exata permitida pela raiz.
-- `AtomicUnderBlastThreat` testa a hipótese de o adversário poder jogar agora, mantendo a colocação das peças. Não transfere o direito en passant, não joga um lance nulo e não altera as chaves nem o histórico.
-- `AtomicCreatesBlastThreat` exige a transição de nenhuma vitória imediata para pelo menos uma oportunidade de explosão do mesmo jogador após o lance. `AtomicResolvesBlastThreat` exige uma ameaça anterior e eliminações de todas as vitórias imediatas adversárias, incluindo a defesa por vitória própria. Os dois auxiliares recebem lances legais. Na pesquisa, o LMR aproveita o tabuleiro já atualizado.
+- `AtomicInCheck` continues to represent direct check. In `uAtomicBlast.pas`, a threat is a capture that can blow up the opposing king and leave the king himself on the board. The tactical classification is independent of clocks and repetitions. The search solves the terminals first.
+- `AtomicHasWinningCapture` seeks adversaries adjacent to the opposing king and out of reach of the King's own explosion. An attacker who leaves his king under direct attack can win if the explosion ends immediately. The capture en passant uses the empty destination house as a center. The function returns a witness move. In the search, `AtomicWinningCaptureInList` reuses already validated catches and maintains the order and exact promotion allowed by the root.
+- `AtomicUnderBlastThreat` tests the hypothesis that the opponent can play now, maintaining the placement of the pieces. It does not transfer the right en passant, does not play a null move and does not change the keys or history.
+- `AtomicCreatesBlastThreat` requires the transition from no immediate win to at least one blast opportunity from the same player after the move. `AtomicResolvesBlastThreat` requires a previous threat and eliminations of all immediate opposing wins, including self-defence. The two auxiliaries get legal moves. In the search, the LMR takes advantage of the already updated board.
 
-## Experiências UCI
+## UCI Experiments
 
-| Opção | Comportamento |
+| Option | Behavior |
 |---|---|
-| `BlastWin` | Após resolver terminais e aplicar `searchmoves`, devolve a captura vencedora com mate em um. Nos nós internos usa a distância desde a raiz. A PV termina na explosão. Um acerto imediato na raiz visita zero filhos. |
-| `BlastLMR` | Protege de redução apenas os silenciosos que criam uma ameaça e que receberiam redução positiva após os critérios normais do Booot. |
-| `BlastQ` | Na quiescence reconhece vitórias imediatas. Se estiver ameaçado fora de xeque, suspende o stand pat e pesquisa todas as respostas legais durante um turno defensivo por caminho. As respostas podem incluir um empate ou uma vitória própria. As evasões de xeque continuam disponíveis. |
+| `BlastWin` | After solving terminals and applying `searchmoves`, returns the winning capture with mate in one. In the internal nodes uses the distance from the root. The PV ends in the explosion. An immediate hit on the root visits zero children. |
+| `BlastLMR` | Protects from reduction only the silent who create a threat and who would receive positive reduction after the normal Booot criteria. |
+| `BlastQ` |In the quiescence recognizes immediate wins. If you are threatened out of check, suspend the stand pat and search for all legal answers during a defensive shift on the way. The answers may include a draw or a win of its own. Sheikh evasions are still available.|
 
-`SearchDiagnostics=true` mostra os contadores cumulativos por pesquisa em `info string blast`. Cada tarefa incrementa os seus próprios contadores. A TT verifica a combinação de opções antes de reutilizar scores. A métrica `wins` conta atalhos de pesquisa, incluindo repetições de uma posição, e não partidas ganhas.
+`SearchDiagnostics=true` shows the cumulative `info string blast` search counters. Each task increases its own counters. TT checks the combination of options before reusing scores. The `wins` metric counts search shortcuts, including repetitions of a position, and not winning games.
 
-## Validação
+## Validation
 
-O oráculo em `tests/test_atomic_blast.pas` executa capturas da lista legal e restaura o tabuleiro. Para testar o adversário usa uma cópia com a vez trocada e o en passant cancelado. A comparação incluiu 13 592 posições, das quais 177 vieram de duas partidas locais da etapa 1. Houve 2 390 posições com vitória imediata, 2 486 com ameaça adversária e 13 409 transições verificadas. Não houve divergências. Na mesma amostra cíclica de 1 024 posições, o oráculo demorou 203 ms para 65 536 consultas e os bitboards demoraram 297 ms para 4 194 304 consultas. Isto mede apenas o detetor.
+The oracle in `tests/test_atomic_blast.pas` executes captures from the legal list and restores the board. To test the opponent uses a copy with the turn changed and the en passant cancelled. The comparison included 13 592 positions, of which 177 came from two local games in stage 1. There were 2 390 positions with immediate victory, 2 486 with opposing threat and 13 409 transitions verified. There were no differences. In the same cyclic sample of 1,024 positions, the oracle took 203 ms to 65 536 queries and the bitboards took 297 ms to 4 194 304 queries. This only measures the detector.
 
-| Sequência | Verificação com v17 |
+| Sequence | v17 verification |
 |---|---|
-| `g1f3 a7a6 f3g5` | Ameaça sem xeque. A depth 1, forçando `f3g5` a partir da posição anterior, a PV de `BlastWin` termina em `f3g5`. Com `BlastQ` inclui a resposta `f7f6`. |
-| `g1f3 a7a6 f3g5 a6a5` | `g5f7` dá mate em um. Os peões em e7 e g7 sobrevivem. Forçar `a6a5` no lance anterior dá mate em −1 e a PV `a6a5 g5f7`. |
-| `g1f3 a7a6 f3g5 f7f6` | A captura em f7 desaparece. O teste não pressupõe igualdade de avaliação. |
+| `g1f3 a7a6 f3g5` | Threat without sheik. Depth 1, forcing `f3g5` from the previous position, `BlastWin` PV ends in `f3g5`. With `BlastQ` includes the `f7f6` response. |
+| `g1f3 a7a6 f3g5 a6a5` | `g5f7` gives mate in one. The pawns in e7 and g7 survive. Force `a6a5` in the previous move gives matt in −1 and PV `a6a5 g5f7`. |
+| `g1f3 a7a6 f3g5 f7f6` | F7 capture disappears. The test does not presuppose equality of assessment. |
 
-Passaram 22 programas Pascal e 73 testes Python. Dois testes históricos de Killers e QuietHistory ficaram sem os executáveis antigos específicos. Perft inicial a depth 4 de 197 326 nós. Cobertos reis adjacentes, explosão simultânea dos reis, peça removida que abre uma linha, contra-ataque vencedor, captura em xeque, promoção restrita a cavalo, en passant, repetição, regra dos 50 lances, interrupções e pesquisa paralela. Com as opções desligadas, as 24 posições mantiveram profundidade, nós, score e PV da etapa 2 em todas as iterações até à 5.
+They've passed 22 Pascal and 73 Python tests. Two historical tests of Killers and QuietHistory were left without the specific old executables. Initial Perft to Depth 4 of 197 326 nodes. Covered adjacent kings, simultaneous explosion of kings, removed piece that opens a line, winning counterattack, sheikh capture, restricted promotion to horse, en passant, repetition, rule of 50 moves, interruptions and parallel search. With the options turned off, the 24 positions maintained depth, nodes, score and PV of step 2 in all iterations up to 5.
 
-### Roque em separado
+### Separate Castling
 
-Na FEN `7r/pp6/3p4/8/2P1R1b1/8/PP1k4/R3K3 w Q - 11 28`, Booot, Fairy e python-chess 1.9.1 incluem `e1c1`. O perft de Booot e Fairy deu 22 e 682 aos dois primeiros níveis. O Cute Chess local recebeu a FEN exata por PGN e declarou o lance ilegal quando um cliente de teste o enviou. Ver `build/search_blast/arbiter/comparison.json` e `castle_pgn.log`. A causa interna no árbitro não foi investigada.
+At FEN `7r/pp6/3p4/8/2P1R1b1/8/PP1k4/R3K3 w Q - 11 28`, Booot, Fairy and python-chess 1.9.1 include `e1c1`. Booot and Fairy's perft gave 22 and 682 to the first two levels. The local Cute Chess received the exact FEN by PGN and declared the move illegal when a test client sent it. See `build/search_blast/arbiter/comparison.json` and `castle_pgn.log`. The internal cause of the referee has not been investigated.
 
-## Medições
+## Measurements
 
-Win64, Ryzen 5 3600XT, FPC 3.2.2, `-B -Mdelphi -Rintel -O2`, uma thread, Hash 16 MiB, rede v17, processo e TT novos por posição. A amostra de 24 posições é a da etapa 2. A coluna de defesas conta nós com extensão. Para isolar o turno defensivo comparar `Win+Q` com `Win`.
+Win64, Ryzen 5 3600XT, FPC 3.2.2, `-B -Mdelphi -Rintel -O2`, one thread, Hash 16 MiB, neural network v17, process and new TT by position. The 24-position sample is that of step 2. The file of defenses counts nodes with extension. To isolate the defensive shift compare `Win+Q` with `Win`.
 
-| Depth | Opções | Nós | Qnodes | Ameaças entre candidatos a LMR | Defesas |
+| Depth | Options | Nodes | Qnodes | Threats between LMR candidates | Defences |
 |---:|---|---:|---:|---:|---:|
-| 5 | Desligadas | 403 274 | 329 897 | 351 / 10 738 | 0 |
+| 5 | Off | 403 274 | 329 897 | 351 / 10 738 | 0 |
 | 5 | Win | 385 790 | 313 645 | 353 / 10 735 | 0 |
 | 5 | LMR | 412 203 | 338 220 | 354 / 10 755 | 0 |
 | 5 | Win+Q | 552 788 | 479 085 | 392 / 10 850 | 11 577 |
-| 6 | Desligadas | 1 455 854 | 1 112 006 | 1 530 / 52 471 | 0 |
+| 6 | Off | 1 455 854 | 1 112 006 | 1 530 / 52 471 | 0 |
 | 6 | Win | 1 378 728 | 1 044 786 | 1 533 / 52 081 | 0 |
 | 6 | LMR | 1 487 774 | 1 137 620 | 1 504 / 52 649 | 0 |
 | 6 | Win+Q | 1 771 492 | 1 430 896 | 1 874 / 54 874 | 30 896 |
 
-Na profundidade 6, `BlastWin` reduziu os nós em 5,30% e manteve os 24 melhores lances. Os primeiros desvios de score ocorreram nessa profundidade em `opening_125` (+163 → +143) e `game_8_ply_16` (+353 → +359). Sem LMR, todas as iterações das 24 posições deram o mesmo score e lance com e sem o atalho. Isto sugere interação com a pesquisa seletiva. Não prova que um score seja melhor.
+At depth 6, `BlastWin` reduced the nodes by 5.30% and kept the 24 best moves. The first deviations of the score occurred at this depth in `opening_125` (+163 → +143) and `game_8_ply_16` (+353 → +359). Without LMR, all iterations of the 24 positions gave the same score and played with and without the shortcut. This suggests interaction with selective search. Doesn't prove a score is any better.
 
-Com as opções desligadas, 2,92% dos lances reduzidos criavam uma nova ameaça. A proteção `BlastLMR` aumentou os nós em 2,19% e mudou dois melhores lances. A extensão de `BlastQ` aumentou os qnodes em 36,96% face a `BlastWin` e em 52,75% na profundidade 5. Em `opening_26` já muda o score na primeira iteração. As diferenças por posição estão nos ficheiros `summary.json`.
+With the options off, 2.92% of the reduced moves created a new threat. The `BlastLMR` protection increased the nodes by 2.19% and changed two best moves. The extension of `BlastQ` increased qnodes by 36.96% compared to `BlastWin` and 52.75% at depth 5. In `opening_26` already changes the score in the first iteration. The position differences are in the `summary.json` files.
 
-Sem diagnóstico, em sete pares alternados após aquecimento, a candidata com tudo desligado variou +1,30% e +1,19% em tempo contra a etapa 2 na inicial a depth 8 e na partida após 65 meios-lances a depth 9. Contra a própria candidata desligada, `BlastWin` variou −6,75% e +0,10%, `BlastLMR` +9,55% e −0,14%, e `BlastWin` com `BlastQ` −7,19% e −5,59%. As árvores podem mudar. Estes dois ensaios de tempo não medem Elo.
+Without diagnosis, in seven pairs alternated after heating, the candidate with everything turned off varied +1.30% and +1.19% in time against step 2 in the initial a depth 8 and in the match after 65 plies a depth 9. Against the unplugged candidate herself, `BlastWin` varied −6,75% and +0,10%, `BlastLMR` +9,55% and −0,14%, and `BlastWin` with `BlastQ` −7,19% and −5,59%. Trees can change. These two time trials don't measure Elo.
 
-## Repetir
+## Repeat
 
-PowerShell a partir do workspace, com python-chess e a v17. Cada pasta de saída é nova.
+PowerShell from workspace, with python-chess and v17. Each output folder is new.
 
 ```powershell
 $p = 'Booot-chess-engine/tests'
@@ -99,4 +99,4 @@ python "$p/atomic_blast_profile.py" $env:BOOOT_TEST_ENGINE "$r/control" --depth 
 Get-Content build/search_blast/checks/games.fen | build/search_blast/checks/blast.exe replay
 ```
 
-O executável de jogo está em `build/search_blast/candidate/booot_atomic.exe`, SHA-256 `ec1e579a973571e9c2b024078e0dcb247fcc21a87e45db60cf569c7717a67a0f`. Usar o caminho absoluto da v17 no Cute Chess. Os artefactos locais estão em `build/search_blast`, incluindo `checks`, `validation`, `equivalence`, `pairs`, `timing`, `depth5`, `depth6` e `control`. A referência permanece em `build/search_cost/staged/booot_atomic.exe`.
+The game executable is in `build/search_blast/candidate/booot_atomic.exe`, SHA-256 `ec1e579a973571e9c2b024078e0dcb247fcc21a87e45db60cf569c7717a67a0f`. Use the absolute path of v17 in Cute Chess. The local artifacts are in `build/search_blast`, including `checks`, `validation`, `equivalence`, `pairs`, `timing`, `depth5`, `depth6` and `control`. The reference remains in `build/search_cost/staged/booot_atomic.exe`.
