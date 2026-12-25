@@ -11,7 +11,7 @@ class Endgames(unittest.TestCase):
     def setUp(self):
         self.s = Session(ENGINE)
         self.addCleanup(self.s.close)
-        self.assertIn('option name AtomicEndgames type combo default off var off var bitbase var full',
+        self.assertIn('option name AtomicEndgames type combo default full var off var bitbase var full',
                       self.s.setup())
 
     def mode(self, name):
@@ -107,6 +107,8 @@ class Endgames(unittest.TestCase):
 
     def test_switch_and_parallel_search(self):
         pos = 'position fen 7k/P7/8/8/8/8/8/K7 w - - 0 1'
+        self.assertGreater(self.s.search(pos, 'go depth 3')['trace'][-1][2], 11000)
+        self.mode('off')
         old = self.s.search(pos, 'go depth 3')
         self.mode('bitbase')
         new = self.s.search(pos, 'go depth 3')

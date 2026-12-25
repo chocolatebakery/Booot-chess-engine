@@ -1800,7 +1800,8 @@ begin
   useReversibleTT := true;
   deeperTT := dtOff;
   boootTTMove := true;
-  endgames := egOff;
+  endgames := egFull;
+  InitAtomicBitbase;
   blastOptions := [abWin];
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
@@ -1842,7 +1843,7 @@ begin
         SendLine('option name NullMovePruning type combo default on var off var audit var on');
         SendLine('option name ReverseFutility type check default false');
         SendLine('option name MateDistancePruning type check default false');
-        SendLine('option name AtomicEndgames type combo default off var off var bitbase var full');
+        SendLine('option name AtomicEndgames type combo default full var off var bitbase var full');
         SendLine('option name BlastWin type check default true');
         SendLine('option name BlastLMR type check default false');
         SendLine('option name BlastQ type check default false');

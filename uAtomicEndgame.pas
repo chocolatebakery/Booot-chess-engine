@@ -25,7 +25,7 @@ function AtomicEvaluateEnding(var board: TBoard; ending: TAtomicEnding;
 
 implementation
 
-uses Math, uBitBoards, uAtomicBitbase, uAtomicBoard, uAtomicBlast;
+uses Math, uBitBoards, uAttacks, uAtomicBitbase, uAtomicBoard, uAtomicBlast;
 
 function AtomicSpecialCases(const board: TBoard; mode: TAtomicEndgameMode;
   out strong: integer): TAtomicEnding;
@@ -89,9 +89,41 @@ begin
   Result := true;
 end;
 
+// Tipau's king walk. A defending king can follow our king even through
+// queen attacks. Occupied squares and a possible explosion on its pawn
+// are what limit that connection. Count geometry, not legal moves.
+function KingWalk(const board: TBoard; strong: integer): integer;
+var sk, wk, pawnSq, q, dist: integer;
+    exits, reach: TBitBoard;
+begin
+  sk := board.KingSq[strong];
+  wk := board.KingSq[strong xor 1];
+  pawnSq := BitScanForward(board.Pieses[Pawn] and board.Occupancy[strong xor 1]);
+  q := BitScanForward(board.Pieses[Queen]);
+  exits := KingAttacks[sk] and KingAttacks[wk] and not board.AllPieses;
+  if (KingAttacks[sk] and Only[wk]) = 0 then
+  begin
+    // Keep an achieved separation, especially if reconnection is impossible.
+    if (exits = 0) or (board.SideToMove = strong) then Exit(150);
+    Exit(0);
+  end;
+  dist := Max(Abs(sk mod 8 - pawnSq mod 8), Abs(sk div 8 - pawnSq div 8));
+  Result := -30 * (dist - 1);
+  // The defender vacates its current square before the queen strikes.
+  reach := QueenAttacksBB(q, board.AllPieses xor Only[wk]);
+  if (reach and Only[pawnSq]) <> 0 then
+  begin
+    Inc(Result, 90);
+    if dist > 1 then
+      exits := exits and not KingAttacks[pawnSq];
+    if q div 8 = pawnSq div 8 then Inc(Result, 30);
+  end;
+  Inc(Result, 35 * (2 - BitCount(exits)));
+end;
+
 function AtomicEvaluateEnding(var board: TBoard; ending: TAtomicEnding;
   strong, neural: integer): integer;
-var sk, wk, flip, sq, sign, edge, separation, target, weakPawn, win: integer;
+var sk, wk, flip, sq, sign, edge, separation, target, weakPawn, win, plan: integer;
 begin
   Result := neural;
   if ending = aeNone then Exit;
@@ -108,6 +140,7 @@ begin
   // Everything below is a heuristic. Avoid overriding immediate tactics.
   if AtomicInCheck(board.SideToMove, board) or AtomicHasWinningCapture(board, win)
      or AtomicUnderBlastThreat(board) then Exit;
+  plan := 0;
   if ending = aeKXK then
   begin
     edge := Min(Min(wk mod 8, 7 - wk mod 8), Min(wk div 8, 7 - wk div 8));
@@ -121,6 +154,7 @@ begin
     if weakPawn < a3 then Exit; // promotion race
     target := QueenValueEnd - PawnValueEnd * (6 - weakPawn div 8);
     if ending = aeKQKP then Dec(target, PawnValueEnd);
+    if ending in [aeKQKP, aeKQPKP] then plan := KingWalk(board, strong);
     if ending = aeKRPKP then
     begin
       sq := BitScanForward(board.Pieses[Pawn] and board.Occupancy[strong]) xor flip;
@@ -131,7 +165,9 @@ begin
   end;
   // Limit the influence of unproven material patterns. As in Atomic
   // Stockfish, decrease the estimate towards the 50-move boundary.
-  target := sign * target * Max(0, 100 - board.Rule50) div 100;
+  // The plan is in centipawns. Compensate for the quarter blend below,
+  // retaining the same cap on the total adjustment.
+  target := sign * (target + 4 * plan) * Max(0, 100 - board.Rule50) div 100;
   Result := neural + EnsureRange((target - neural) div 4, -150, 150);
 end;
 

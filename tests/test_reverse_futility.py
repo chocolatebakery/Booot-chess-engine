@@ -1,10 +1,11 @@
-"""Verify Statix diagnostics, mates, TT invalidation and search limits with v17."""
+"""Verify Statix diagnostics, mates, TT invalidation and search limits."""
+import hashlib
 import unittest
 
 import chess.variant
 
 from atomic_mate_probe import mates, rfp_counters
-from atomic_pv_probe import START
+from atomic_pv_probe import NET, START
 from atomic_search_cost import positions
 from test_persistent_tt import ENGINE, Session
 
@@ -21,13 +22,18 @@ class ReverseFutility(unittest.TestCase):
         self.s.send('setoption name ReverseFutility value ' + str(enabled).lower())
 
     def test_shadow_and_cutoffs(self):
-        pos = dict(positions())['opening_70']
+        # Exercise verified misses at both depths with each reference network.
+        gen01 = hashlib.sha256(NET.read_bytes()).hexdigest().startswith('d79ee229')
+        pos = dict(positions())['opening_166' if gen01 else 'opening_70']
         for enabled in (False, True):
             self.enable(enabled)
             self.s.send('setoption name SearchDiagnostics value false')
+            # Compare identical starting states even with PersistentTT enabled.
+            self.s.send('ucinewgame')
             plain = self.s.search(pos, 'go depth 6')
             self.assertFalse(any('info string rfp' in line for line in plain['log']))
             self.s.send('setoption name SearchDiagnostics value true')
+            self.s.send('ucinewgame')
             row = self.s.search(pos, 'go depth 6')
             for key in ('trace', 'pv', 'bestmove'):
                 self.assertEqual(row[key], plain[key])

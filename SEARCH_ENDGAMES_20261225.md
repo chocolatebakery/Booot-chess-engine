@@ -1,6 +1,39 @@
-# Atomic Endgames of Booot
+# Atomic endgames in Booot
 
-December 25, 2026. The previous reference is `604da6b`. The UCI `AtomicEndgames` option starts in `off`. It works in `SearchMode=atomic` and keeps the datagen and reference search intact.
+## OpenBench test 16
+
+[Test 16](https://booot-bench.duckdns.org/test/16/) compared `bitbase` with
+`off` on revision `eaf431b` using Gen01 v00. The server counted 697 opening
+pairs, with 587 wins, 591 losses and 216 draws for the candidate. The
+pentanomial counts [11, 33, 609, 37, 7] reproduce the LLR of −3.0529,
+below the lower boundary of −2.9444 for [0, 20] nElo. The estimated
+difference was −1.00 Elo (95% interval −6.82 to +4.82). The bitbase alone did not pass.
+
+All 1,428 archived games replayed successfully. The archive contains 34
+extra games, so the SPRT uses the server counts only. Just 35 archived
+games reached KQK or KPK before a played move. All 35 reached KQK and
+34 also reached KPK. Search can encounter these positions in side lines.
+Use dedicated conversion tests to assess table accuracy.
+
+## OpenBench test 17
+
+[Test 17](https://booot-bench.duckdns.org/test/17/) compared `full` with
+`off` on `2a8345a` with Gen01 v00. Both sides disabled Pawnitisation and
+late move pruning. The server counted 2,233 pairs with 1,873 wins, 1,809
+losses and 784 draws for the candidate. The pentanomial counts
+[25, 122, 1880, 176, 30] reproduce the LLR of +3.4075, above +2.9444
+for [0, 20] nElo. Estimated gain was +4.98 Elo (95% interval +1.51 to +8.44).
+
+All 4,510 archived games replayed successfully. The archive contained
+2,254 complete pairs and two unpaired games, 44 games beyond the official
+count. The complete archive pairs give +4.78 Elo and a diagnostic LLR of
++2.9292. Only the server counts determine the SPRT decision.
+
+Use `full` on both sides for the Pawnitisation experiment. Test 17 measures
+the whole endgame package and cannot isolate the contribution of any one
+heuristic. The tested executable defaulted to `off`. Master now enables `full` by default, including the queen endgame king walk. Pawnitisation remains on its experimental branch.
+
+December 25, 2026. The previous reference is `604da6b`. The UCI `AtomicEndgames` option starts in `full`. It works in `SearchMode=atomic` and keeps the datagen and reference search intact.
 
 | Mode | Evaluation |
 |---|---|
@@ -12,7 +45,7 @@ December 25, 2026. The previous reference is `604da6b`. The UCI `AtomicEndgames`
 
 [AtomicSpecialCases and AtomicEvaluateEnding](uAtomicEndgame.pas) follow the separation between recognition and evaluation of [uEndgame](uEndgame.pas). [Atomic table](uAtomicBitbase.pas) follows the [uKPK](uKPK.pas) principle. It standardizes the strong color for White and indexes the two kings, the additional piece, the type of the piece and the turn. The first activation generates the table in memory before starting the workers. The table occupies 1 MiB after construction. The mode change invalidates TT and the mode integrates the signing of scores.
 
-The graph comes from the mates. The attacker minimizes the distance and the defender maximizes it. A single escape without forced defeat is enough to hold the draw. Kings can touch and never capture. The queen's promotion connects the graphs. The three subpromotions lead to insufficient material according to the rules of the project. The search continues to verify checkmate, drowning, explosions, insufficient material, repetitions and clock before evaluation.
+Retrograde analysis starts from checkmates. The attacker minimizes the distance to mate and the defender maximizes it. A single escape without forced defeat is enough to hold the draw. Kings can touch and never capture. Promotion to a queen connects the graphs. The three underpromotions lead to insufficient material under the project rules. Search checks for checkmate, stalemate, explosions, insufficient material, repetition and the fifty-move rule before evaluation.
 
 The table provides distance to mate in plies without history. At stake static evaluation uses ±(12,000 − 10 × distance) cp or zero. Only the search can announce mate. In KQK, if there are fewer plies left until the draw claim than until the mate, the evaluation is zero. In KPK, in this case, the evaluation returns to the neural network because a pawn move can restart the counter. The `eval` command shows separately the neural network value and the end value.
 
