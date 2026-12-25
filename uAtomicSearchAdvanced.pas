@@ -192,11 +192,12 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   iir: PAtomicIIR = nil; singular: PAtomicSingular = nil;
   correction: PAtomicCorrection = nil; probCut: PAtomicProbCut = nil;
   rootCosts: PAtomicRootCosts = nil; smp: PSMPContext = nil;
-  shared: TAtomicSharedTT = nil; endgames: TAtomicEndgameMode = egOff): TAtomicSearchResult;
+  shared: TAtomicSharedTT = nil; endgames: TAtomicEndgameMode = egOff;
+  pawnitisation: boolean = false): TAtomicSearchResult;
 
 implementation
 
-uses SysUtils, uAtomicBoard, uAtomicSee, uBitBoards, uAtomicBlast;
+uses SysUtils, uAtomicPawnitisation, uAtomicBoard, uAtomicSee, uBitBoards, uAtomicBlast;
 
 var BoootLMRTable: array[boolean, 1..64, 1..64] of byte;
 
@@ -427,6 +428,7 @@ type
     HistoryHash: QWord;
     Evaluator: TAtomicEvaluator;
     Endgames: TAtomicEndgameMode;
+    Pawnitisation: boolean;
     Context: Pointer;
     Stop: TAtomicSearchStop;
     StopContext: Pointer;
@@ -498,7 +500,8 @@ function EvaluationHash(const state: TAdvancedState; rule50: integer): QWord; in
 begin
   Result := ScoreHistoryHash(state, rule50);
   // Separate scores across evaluation modes in both private and shared TT.
-  Result := Result xor (QWord(Ord(state.Endgames)) shl 62);
+  Result := Result xor (QWord(Ord(state.Endgames)) shl 62) xor
+    (QWord(Ord(state.Pawnitisation)) shl 61);
 end;
 
 function NextHistoryHash(hash: QWord; key: Int64): QWord; inline;
@@ -801,7 +804,7 @@ begin
 end;
 
 function StaticScore(var board: TBoard; ply: integer; var state: TAdvancedState): integer;
-var ending: TAtomicEnding; strong: integer;
+var ending: TAtomicEnding; strong: integer; kind: TPawnitisation;
 begin
   ending := aeNone;
   if state.Endgames <> egOff then
@@ -818,6 +821,7 @@ begin
   else Result := state.Evaluator(board, state.Context);
   if ending <> aeNone then Result := AtomicEvaluateEnding(board, ending, strong, Result)
   else if state.Correction <> nil then Result := AtomicCorrectEval(board, state.Correction^, Result);
+  if state.Pawnitisation then Result := ScalePawnitisation(board, Result, kind);
   if Result > AtomicMateScore - AtomicSearchMaxPly - 1 then
     Result := AtomicMateScore - AtomicSearchMaxPly - 1;
   if Result < -AtomicMateScore + AtomicSearchMaxPly + 1 then
@@ -1771,6 +1775,7 @@ begin
         board, alphaMove, depth, Result - beta, oldQuiet, quietCount,
         state.UseBoootContinuationBonus);
     if (state.Correction <> nil) and not quiescence and not inCheck and
+       not (state.Pawnitisation and PawnitisationMaterial(board)) and
        ((state.Endgames = egOff) or (AtomicSpecialCases(board, state.Endgames, strong) = aeNone)) then
       AtomicLearnCorrection(board, state.Correction^, depth, bestMove, Result,
         state.StaticEvaluations[ply], originalAlpha, beta);
@@ -1807,7 +1812,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   iir: PAtomicIIR; singular: PAtomicSingular;
   correction: PAtomicCorrection; probCut: PAtomicProbCut;
   rootCosts: PAtomicRootCosts; smp: PSMPContext; shared: TAtomicSharedTT;
-  endgames: TAtomicEndgameMode): TAtomicSearchResult;
+  endgames: TAtomicEndgameMode; pawnitisation: boolean): TAtomicSearchResult;
 var scratch: array of TAdvancedState;
     state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount, rootMove: integer;
@@ -1833,6 +1838,7 @@ begin
   state.Context := context;
   state.Net := net;
   if net <> nil then state.Endgames := endgames;
+  state.Pawnitisation := (net <> nil) and pawnitisation;
   // No correction in callbacks, synthetic null or singular exclusion trees.
   if (net <> nil) and useQuiescence then state.Correction := correction;
   state.Stop := stop;
@@ -1875,6 +1881,7 @@ begin
     begin
       scratch[i].Net := net;
       scratch[i].Endgames := state.Endgames;
+      scratch[i].Pawnitisation := state.Pawnitisation;
       scratch[i].NodeLimit := nodeLimit;
       scratch[i].Stop := stop;
       scratch[i].StopContext := stopContext;

@@ -8,7 +8,7 @@ procedure AtomicUciMain;
 
 implementation
 
-uses Classes, SysUtils, SyncObjs, uAtomicClock, uAtomicBitbase, uAtomicEndgame, uBoard, uAtomicBoard, uAtomicOutcome, uAtomicSearch,
+uses Classes, SysUtils, SyncObjs, uAtomicClock, uAtomicBitbase, uAtomicEndgame, uAtomicPawnitisation, uBoard, uAtomicBoard, uAtomicOutcome, uAtomicSearch,
   uAtomicSearchAdvanced, uAtomicNNUE, uAtomicContinuation, uAtomicCaptureHistory, uAtomicOpenBench, uAtomicBlast, uAtomicCorrection, uAtomicRootBalance, uAtomicSMP;
 
 const
@@ -52,6 +52,7 @@ type
     FDeeperTT: TAtomicDeeperTT;
     FBoootTTMove: boolean;
     FEndgames: TAtomicEndgameMode;
+    FPawnitisation: boolean;
     FBlast: TAtomicBlastConfig;
     FMatePruning: TAtomicMatePruning;
     FRFP: TAtomicRFP;
@@ -781,7 +782,7 @@ begin
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, true, true,
         FTable, FOwner.FCaptureVictimWeight, FRootAlpha, FOwner.FUseLMR, nil,
         FOwner.FUseQuietHistory, FQuietHistory, FOwner.FUseKillerMoves, FKillerMoves,
-        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular, FCorrection, @FProbCut, costs, nil, nil, FOwner.FEndgames)
+        FOwner.FUseBoootOrdering, FContinuation, FOwner.FUseBoootContinuationBonus, FOwner.FUseContinuationCapturePenalty, FOwner.FUseBoootContinuationUpdates, FCounterMoves, FCaptureHistory, false, AtomicMateScore + 1, FOwner.FUseBoootLMR, FOwner.FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular, FCorrection, @FProbCut, costs, nil, nil, FOwner.FEndgames, FOwner.FPawnitisation)
     else
       FResult := AtomicNNSearchRestricted(FBoard, FDepth, 0, FKeys,
         FOwner.FNet, ShouldStopParallelSearch, FOwner, true, FMoves, @FPV);
@@ -985,7 +986,7 @@ begin
           FNet, ShouldStopParallelSearch, Self, true, [firstMove], true, true,
           FMoveTable, FCaptureVictimWeight, -AtomicMateScore - 1, FUseLMR, nil,
           FUseQuietHistory, @FQuietHistory, FUseKillerMoves, @FKillerMoves, FUseBoootOrdering,
-          rootContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, rootCounter, rootCapture, false, AtomicMateScore + 1, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular, CorrectionFor(0), @FProbCut, nil, nil, nil, FEndgames)
+          rootContinuation, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, rootCounter, rootCapture, false, AtomicMateScore + 1, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, nil, @FIIR, @FSingular, CorrectionFor(0), @FProbCut, nil, nil, nil, FEndgames, FPawnitisation)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, 0, FKeys,
           FNet, ShouldStopParallelSearch, Self, true, [firstMove], @FPV);
@@ -1166,6 +1167,7 @@ begin
   Result.FSession := FSession;
   Result.FBoootTTMove := FBoootTTMove;
   Result.FEndgames := FEndgames;
+  Result.FPawnitisation := FPawnitisation;
   Result.FBlast := FBlast;
   Result.FMatePruning := FMatePruning;
   Result.FRFP := FRFP;
@@ -1431,7 +1433,7 @@ begin
         resultAtDepth := AtomicAdvancedSearch(FBoard, attemptDepth, remaining, FKeys, nil, nil,
           FNet, stopTest, Self, FRestrictRoot, FAllowedMoves, true, true, FMoveTable,
           FCaptureVictimWeight, rootAlpha, FUseLMR, nil, FUseQuietHistory, @FQuietHistory,
-          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, FRootResearch, @FIIR, @FSingular, CorrectionFor(0), @FProbCut, nil, smp, FSharedTT, FEndgames)
+          FUseKillerMoves, @FKillerMoves, FUseBoootOrdering, continuationPtr, FUseBoootContinuationBonus, FUseContinuationCapturePenalty, FUseBoootContinuationUpdates, counterPtr, capturePtr, FUseRootCaptureHistory, rootBeta, FUseBoootLMR, FUseBoootImproving, @FPV, @FBlast, @FMatePruning, @FRFP, @FNMP, @FLMP, @FFP, @FDelta, FRootResearch, @FIIR, @FSingular, CorrectionFor(0), @FProbCut, nil, smp, FSharedTT, FEndgames, FPawnitisation)
       else
         resultAtDepth := AtomicNNSearchRestricted(FBoard, depth, remaining, FKeys,
           FNet, ShouldStopSearch, Self, FRestrictRoot, FAllowedMoves, @FPV);
@@ -1746,6 +1748,8 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     deeperTT: TAtomicDeeperTT;
     boootTTMove: boolean;
     endgames: TAtomicEndgameMode;
+    pawnitisation: boolean;
+    pawnKind: TPawnitisation;
     ending: TAtomicEnding;
     strong, neural: integer;
     net, newNet: PAtomicNetwork; filename, error: string; i, valueIndex, captureVictimWeight, paramValue, searchThreads, hashMB: integer;
@@ -1801,6 +1805,7 @@ begin
   deeperTT := dtOff;
   boootTTMove := true;
   endgames := egOff;
+  pawnitisation := false;
   blastOptions := [abWin];
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
@@ -1842,6 +1847,7 @@ begin
         SendLine('option name NullMovePruning type combo default on var off var audit var on');
         SendLine('option name ReverseFutility type check default false');
         SendLine('option name MateDistancePruning type check default false');
+        SendLine('option name Pawnitisation type check default false');
         SendLine('option name AtomicEndgames type combo default off var off var bitbase var full');
         SendLine('option name BlastWin type check default true');
         SendLine('option name BlastLMR type check default false');
@@ -1950,6 +1956,14 @@ begin
         else blastOption := abQ;
         if LowerCase(words[4]) = 'true' then Include(blastOptions, blastOption)
         else Exclude(blastOptions, blastOption);
+      end
+      else if (words[0] = 'setoption') and (words.Count >= 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'pawnitisation') and
+              (LowerCase(words[3]) = 'value') and
+              ((LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false')) then
+      begin
+        InvalidateTables;
+        pawnitisation := LowerCase(words[4]) = 'true';
       end
       else if (words[0] = 'setoption') and (words.Count >= 5) and
               (words[1] = 'name') and (LowerCase(words[2]) = 'atomicendgames') and
@@ -2252,8 +2266,15 @@ begin
           if advanced and (endgames <> egOff) then
           begin
             ending := AtomicSpecialCases(board, endgames, strong);
+            neural := AtomicEvaluateEnding(board, ending, strong, neural);
             SendLine('info string AtomicEndgames ' + AtomicEndingName[ending] +
-              ' score cp ' + IntToStr(AtomicEvaluateEnding(board, ending, strong, neural)));
+              ' score cp ' + IntToStr(neural));
+          end;
+          if advanced and pawnitisation then
+          begin
+            neural := ScalePawnitisation(board, neural, pawnKind);
+            SendLine('info string Pawnitisation ' + PawnitisationName[pawnKind] +
+              ' score cp ' + IntToStr(neural));
           end;
         end;
       end
@@ -2305,6 +2326,7 @@ begin
         worker.FTimePlan := timePlan;
         worker.FBoootTTMove := boootTTMove and advanced;
         if advanced then worker.FEndgames := endgames;
+        worker.FPawnitisation := advanced and pawnitisation;
         worker.FDiagnostics := diagnostics;
         worker.FWorkerPool := workerPool;
         worker.FRootBalance := rootBalance;
