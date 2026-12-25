@@ -1,5 +1,24 @@
 # Reverse Futility Pruning on Booot-Atomic
 
+## Gen01 v00 decision
+
+[OpenBench test 19](https://booot-bench.duckdns.org/test/19/) compared
+`ReverseFutility=true` against `false` on revision `79df514` with full
+endgames. The server counted 602 pairs with 499 wins, 508 losses and
+197 draws. Counts [18, 75, 426, 64, 19] reproduce the LLR of −3.0681,
+below −2.9444 for [0, 20] nElo. The estimated difference was −2.60 Elo
+(95% interval −12.18 to +6.98). Keep RFP disabled.
+
+All 1,215 archived games replayed with legal moves. The archive contained
+607 pairs and one unpaired game, 11 games above the official count.
+Game 16 in `19.32.55.pgn.bz2` ended in a reported draw after 50.Rxa2.
+Python-chess found no terminal result and Fairy listed 15 legal moves.
+The reason for the draw remains unverified. The server score stands.
+Across the 607 archived pairs, both engines reached the same mean depth
+on the first move as White (5,557 total depth units per side).
+
+## Earlier v17 measurements
+
 December 22, 2026. The reference is [previous version](SEARCH_MDP_20261222.md), commit `294d091`, preserved in `checkpoint/pre-rfp-20261222`. The Win64 executable is in `build/search_rfp/release/booot_atomic.exe`, SHA-256 `be1669e46da20499f28df28a80b1bd0a35f51a43e310a4cc56f0ea121d3798d4`.
 
 **Decision — Keep `ReverseFutility=false`.** At depth 6, the engine visited minus 6.08% of nodes in general positions. The paired median time increased by 1.16%. At depth 7 came a change of move that deserves further verification with the next NNUE. These results do not yet justify a long match or allow us to infer Elo.
