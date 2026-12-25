@@ -118,7 +118,7 @@ end;
 function WaitingRoom(const board: TBoard; attack, defence, safeColour: TBitBoard;
   strong: integer): boolean;
 var safe, starts, forbidden: TBitBoard;
-    sq, step, dest, weakKing, advance: integer;
+    sq, step, dest, weakKing, advance, horizon: integer;
 begin
   weakKing := board.KingSq[strong xor 1];
   step := 8 - 16 * strong;
@@ -128,9 +128,15 @@ begin
     sq := Pop(attack);
     forbidden := forbidden or PawnAttacks[strong,sq];
     dest := sq;
-    // Only an immediate push (including the initial double step) can
-    // deny a waiting square before the defender has time to relocate.
-    for advance := 1 to 1 + Ord((Only[sq] and RanksBB[2 + 5 * strong]) <> 0) do
+    // Include a double step. If our king blocks the defending pawn's
+    // two-square escape, its only advance changes colour. In that case
+    // also look one push ahead for a blast zone trapping the other king.
+    horizon := 1 + Ord((Only[sq] and RanksBB[2 + 5 * strong]) <> 0);
+    if (board.SideToMove = strong) and (sq div 8 = 3 + strong) and
+       ((PawnAttacks[strong,sq] and Only[board.KingSq[strong]]) <> 0) and
+       ((Only[board.KingSq[strong] + 2 * step] and defence) <> 0) then
+      horizon := 2;
+    for advance := 1 to horizon do
     begin
       Inc(dest, step);
       if (dest < a2) or (dest > h7) or ((defence and Only[dest]) <> 0) then Break;

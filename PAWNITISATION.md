@@ -78,3 +78,46 @@ Para repetir os [testes](tests/test_pawnitisation.py), definir
 `BOOOT_TEST_ENGINE` e `BOOOT_TEST_NET` e executar
 `python tests/test_pawnitisation.py -v` a partir da pasta do motor.
 O teste de lances a profundidade 6 usa a rede D79EE229.
+
+## Estudos de Tipau e Illion
+
+Os [testes adicionais](tests/test_study_endgames.py) usam posições dos
+dois estudos para verificar lances e resultados. Os comentários e as
+partidas não entram no treino. As opções são independentes.
+
+- Com `AtomicEndgames=full`, [a manobra de rei e dama](https://lichess.org/study/ikJM4K3L/O9A1kApR)
+  influencia KQKP e KQPKP. Com reis ligados, a avaliação favorece aproximar
+  o rei do peão inimigo, pressionar esse peão com a dama e reduzir as casas
+  disponíveis para o rei defensor manter o contacto. Para estimar a pressão
+  depois de o defensor se mover, retira-se o rei defensor da ocupação usada
+  nos raios da dama. A captura só restringe as casas de contacto se a
+  explosão poupar o rei atacante. São estimativas geométricas. O gerador
+  continua a determinar a legalidade. Mantém-se o limite global de 150 cp.
+- Com `Pawnitisation=true`, [o segundo problema de Illion](https://lichess.org/study/iS3Dp19A/XXiVYZ87)
+  motiva uma exceção ao cálculo do espaço de espera. Se o rei bloqueia
+  o avanço duplo de um peão na coluna vizinha, o atacante a jogar pode
+  preparar uma zona de explosão em dois avanços. Depois de Kd5, Kb7,
+  c4, Kc7, Be7 e f5, a ameaça de c5 seguido de c6 impede que o motor
+  reduza a avaliação de +895 para +13 cp. A profundidade 7, a Gen01 v00
+  escolheu Kd5 no início do problema e c5 nessa posição intermédia.
+
+### Ensaio de conversão
+
+Comparámos a revisão anterior `bf33c8a` e esta alteração, ambas com
+`AtomicEndgames=full` e `Pawnitisation=false`. As brancas tentaram
+converter os quatro finais de Tipau com dama e peão adversário (Corners 2
+e King Walk 1 a 3), uma vez a cada profundidade de 4 a 7. As pretas
+usaram sempre a revisão anterior na mesma profundidade. Rede Gen01 v00,
+uma thread, repetição e reclamações de empate pelo python-chess, limite
+de 80 meios-lances por tentativa.
+
+| Brancas | Vitórias | Empates | Sem conclusão |
+|---|---:|---:|---:|
+| Anterior | 4 | 11 | 1 |
+| Com a manobra | 8 | 7 | 1 |
+
+O conjunto é pequeno e foi usado no desenvolvimento. O resultado não
+estima Elo. A proposta separada de bonificar o canto com duas damas foi
+retirada depois de perder uma conversão a profundidade 7. A ligação dos
+reis em KQK continua coberta pela tabela de três peças. A corrida de peões
+do último capítulo fica como teste de regressão.
