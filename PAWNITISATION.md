@@ -2,6 +2,24 @@
 
 Experiment of December 25, 2026, from `65c3c91`. In Cute Chess use `SearchMode=atomic` and activate `Pawnitisation`. The option starts off and can be combined with any `AtomicEndgames` mode.
 
+## OpenBench test 18
+
+[Test 18](https://booot-bench.duckdns.org/test/18/) toggled only
+`Pawnitisation` on revision `2a8345a` with `AtomicEndgames=full` on both
+sides. The candidate scored 180 wins, 195 losses and 89 draws in 232
+opening pairs. Counts [3, 26, 188, 13, 2] reproduce the LLR of −3.1332,
+below −2.9444 for [0, 20] nElo. The estimated difference was −11.24 Elo
+(95% interval −22.44 to −0.05). Keep the option disabled by default.
+
+All 475 archived games replayed successfully. The archive has 237 complete
+pairs and one unpaired game, 11 games above the official count. A local
+KingWalk replay with Gen01 v00 compared the UCI endgame and Pawnitisation
+scores before each played move matching the material filter. Of 4,806
+such positions in 163 games, 1,392 stable bishop positions in seven games
+and 98 isolated pawn positions in one game changed score. All eight games
+ended in draws. Repeated positions count separately. This diagnostic
+cannot measure effects in search branches or establish why games were lost.
+
 ## Idea and limits
 
 Illion explains [the defense against the bishop](https://illion-atomic.netlify.app/2017/10/06/pawnitisation-bad-b/) and [pawn breaks and zugzwang](https://illion-atomic.netlify.app/2017/10/13/pawnitisation-breaking/). The [public study](https://lichess.org/study/iS3Dp19A) provides the positions used in the tests. The diagrams are for validation only.
