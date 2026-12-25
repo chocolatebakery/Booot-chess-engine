@@ -90,6 +90,9 @@ type
     FStartedDepth, FCompletedDepth, FSelDepth: integer;
     FCompletedNodes: Int64;
     FStopReason: string;
+{$IFDEF ATOMIC_P15_POLL}
+    FPoll: Cardinal;
+{$ENDIF}
     function ClaimNode: boolean;
     function NewHelper(index: integer): TSearchWorker;
     procedure Iterate;
@@ -191,6 +194,12 @@ end;
 
 function ShouldStopSearch(context: Pointer): boolean;
 begin
+{$IFDEF ATOMIC_P15_POLL}
+  // Read the clock every 256 nodes, like Board.remain in Booot. Tests between
+  // iterations call ShouldStop directly and always read it.
+  Inc(TSearchWorker(context).FPoll);
+  if (TSearchWorker(context).FPoll and 255) <> 0 then Exit(false);
+{$ENDIF}
   Result := TSearchWorker(context).ShouldStop;
 end;
 
@@ -1442,6 +1451,14 @@ begin
         resultAtDepth, resultAtDepth.Complete);
       // Keep a legal fallback even when the first iteration was interrupted.
       if (bestMove = 0) and (resultAtDepth.Move <> 0) then bestMove := resultAtDepth.Move;
+{$IFDEF ATOMIC_P08_PARTIAL}
+      // Booot StableMove: a finished root move that beat alpha survives an
+      // interrupted attempt. Zero also means "nothing finished" here, so an
+      // exact draw score is ignored. One thread only.
+      if not resultAtDepth.Complete and (resultAtDepth.Move <> 0) and
+         (resultAtDepth.Score > rootAlpha) and (resultAtDepth.Score <> 0) then
+        bestMove := resultAtDepth.Move;
+{$ENDIF}
       if not resultAtDepth.Complete then Break;
       if (resultAtDepth.Outcome <> aoOngoing) or (resultAtDepth.Move = 0) then
       begin iterationComplete := true; Break; end;
@@ -1456,6 +1473,11 @@ begin
       else if resultAtDepth.Score >= rootBeta then
       begin
         UseReserve('fail-high');
+{$IFDEF ATOMIC_P08_FAILHIGH}
+        // Booot Iterate: keep the move that failed high in case the wider
+        // attempt is interrupted. lastScore still needs a complete iteration.
+        bestMove := resultAtDepth.Move;
+{$ENDIF}
         rootBeta := resultAtDepth.Score + delta;
         if rootBeta > AtomicMateScore + 1 then rootBeta := AtomicMateScore + 1;
         // Booot's hbc grows only for scores below 1200 cp in magnitude.
@@ -1527,6 +1549,9 @@ begin
     if outcome in [aoInsufficientMaterial, aoFiftyMove, aoSeventyFiveMove, aoRepetition] then
       bestMove := FirstAllowedRootMove(fallbackMoves, count, FRestrictRoot, FAllowedMoves);
   end;
+{$IFDEF ATOMIC_AUDIT_COUNTERS}
+  AtomicAuditDump;
+{$ENDIF}
   if bestMove = 0 then SendLine('bestmove 0000')
   else SendLine('bestmove ' + StringMove(bestMove));
 end;
@@ -1726,6 +1751,9 @@ procedure LoadInternalNetwork(var net: TAtomicNetwork);
 begin
   {$IFDEF BOOOT_EMBEDDED_NNUE}
   net := EmbeddedNet;
+{$IFDEF ATOMIC_P03_I16}
+  if not AtomicNNFitsI16(net) then raise Exception.Create('embedded network exceeds 16-bit bounds');
+{$ENDIF}
   {$ELSE}
   AtomicNNRandom(NNDefaultSeed, net);
   {$ENDIF}

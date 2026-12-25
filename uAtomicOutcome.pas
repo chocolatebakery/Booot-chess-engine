@@ -32,7 +32,13 @@ function AtomicOutcomeWithLegalMoves(var board: TBoard; claimDraw: boolean;
 // after making each quiet move. All three scopes include every legal EP.
 function AtomicSearchOutcome(var board: TBoard; claimDraw: boolean;
   const previousKeys: array of Int64; var moves: TMoveList; out count: integer;
-  out key: Int64; scope: TAtomicMoveScope = amsLegal): TAtomicOutcome;
+  out key: Int64; scope: TAtomicMoveScope = amsLegal
+{$IFDEF ATOMIC_P10_TWOFOLD}
+  // Index of the root key. One earlier occurrence at or after it is a draw.
+  // The default keeps the rule of the game: two earlier occurrences.
+  ; rootIndex: integer = MaxInt
+{$ENDIF}
+  ): TAtomicOutcome;
 // Invoke the evaluator only when no terminal result has been found.
 function AtomicScorePosition(var board: TBoard; ply: integer; claimFiftyMove: boolean;
   evaluator: TAtomicEvaluator; context: Pointer; out outcome: TAtomicOutcome): integer;
@@ -194,7 +200,11 @@ end;
 
 function AtomicSearchOutcome(var board: TBoard; claimDraw: boolean;
   const previousKeys: array of Int64; var moves: TMoveList; out count: integer;
-  out key: Int64; scope: TAtomicMoveScope): TAtomicOutcome;
+  out key: Int64; scope: TAtomicMoveScope
+{$IFDEF ATOMIC_P10_TWOFOLD}
+  ; rootIndex: integer
+{$ENDIF}
+  ): TAtomicOutcome;
 var i, repeats: integer;
 begin
   Result := AtomicOutcomeAndMoves(board, claimDraw, moves, count, scope);
@@ -203,6 +213,11 @@ begin
   repeats := 0;
   for i := 0 to High(previousKeys) do
     if previousKeys[i] = key then Inc(repeats);
+{$IFDEF ATOMIC_P10_TWOFOLD}
+  if (repeats >= 1) and (rootIndex <> MaxInt) then
+    for i := High(previousKeys) downto rootIndex do
+      if previousKeys[i] = key then Exit(aoRepetition);
+{$ENDIF}
   if (repeats >= 4) or (claimDraw and (repeats >= 2)) then Result := aoRepetition;
 end;
 
