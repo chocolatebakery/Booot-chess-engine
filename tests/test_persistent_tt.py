@@ -94,10 +94,9 @@ class PersistentTT(unittest.TestCase):
         self.s = Session(ENGINE)
         self.addCleanup(self.s.close)
         options = self.s.setup()
-        self.assertIn('option name PersistentTT type check default false', options)
+        self.assertIn('option name PersistentTT type check default true', options)
         self.assertIn('option name Clear Hash type button', options)
         self.assertIn('option name BoootTTMove type check default true', options)
-        self.s.send('setoption name PersistentTT value true')
 
     def test_booot_tt_move_policy(self):
         for threads, grouped in [(1, 'false'), (4, 'true')]:

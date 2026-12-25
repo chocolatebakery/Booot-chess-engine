@@ -1755,7 +1755,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
 begin
   InitCriticalSection(OutputLock);
   FillChar(session, SizeOf(session), 0);
-  persistentTT := false;
+  persistentTT := true;
   workerPool := false;
   rootBalance := false;
   boootSMP := false;
@@ -1843,7 +1843,7 @@ begin
         SendLine('option name BoootSharedTT type check default false');
         SendLine('option name BoootRootBalance type check default false');
         SendLine('option name BoootWorkerPool type check default false');
-        SendLine('option name PersistentTT type check default false');
+        SendLine('option name PersistentTT type check default true');
         SendLine('option name Clear Hash type button');
         SendLine('option name BoootTTMove type check default true');
         SendLine('option name GroupedTT type check default false');
