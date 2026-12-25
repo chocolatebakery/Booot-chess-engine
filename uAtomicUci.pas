@@ -1791,7 +1791,7 @@ begin
   useAspirationFailHighReduction := false;
   useBoootLMR := true;
   useBoootImproving := false;
-  useGroupedTT := false;
+  useGroupedTT := true;
   useReversibleTT := true;
   deeperTT := dtOff;
   boootTTMove := true;
@@ -1846,7 +1846,7 @@ begin
         SendLine('option name PersistentTT type check default true');
         SendLine('option name Clear Hash type button');
         SendLine('option name BoootTTMove type check default true');
-        SendLine('option name GroupedTT type check default false');
+        SendLine('option name GroupedTT type check default true');
         SendLine('option name ReversibleTT type check default true');
         SendLine('option name DeeperTT type combo default off var off var exact var bounds var all');
         SendLine('option name SearchDiagnostics type check default false');
