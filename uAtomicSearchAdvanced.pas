@@ -6,7 +6,7 @@ unit uAtomicSearchAdvanced;
 // The simpler uAtomicSearch remains available as a differential reference.
 interface
 
-uses uBoard, uAtomicOutcome, uAtomicNNUE, uAtomicSearch, uAtomicContinuation, uAtomicCaptureHistory, uAtomicCorrection, uAtomicRootBalance, uAtomicSMP;
+uses uBoard, uAtomicOutcome, uAtomicNNUE, uAtomicSearch, uAtomicContinuation, uAtomicCaptureHistory, uAtomicCorrection, uAtomicRootBalance, uAtomicSMP, uAtomicEndgame;
 
 const
   AtomicMoveTableSize = 16384;
@@ -192,7 +192,7 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   iir: PAtomicIIR = nil; singular: PAtomicSingular = nil;
   correction: PAtomicCorrection = nil; probCut: PAtomicProbCut = nil;
   rootCosts: PAtomicRootCosts = nil; smp: PSMPContext = nil;
-  shared: TAtomicSharedTT = nil): TAtomicSearchResult;
+  shared: TAtomicSharedTT = nil; endgames: TAtomicEndgameMode = egOff): TAtomicSearchResult;
 
 implementation
 
@@ -426,6 +426,7 @@ type
     ReversibleTT: boolean;
     HistoryHash: QWord;
     Evaluator: TAtomicEvaluator;
+    Endgames: TAtomicEndgameMode;
     Context: Pointer;
     Stop: TAtomicSearchStop;
     StopContext: Pointer;
@@ -493,6 +494,13 @@ begin
   else Result := state.HistoryHash;
 end;
 
+function EvaluationHash(const state: TAdvancedState; rule50: integer): QWord; inline;
+begin
+  Result := ScoreHistoryHash(state, rule50);
+  // Separate scores across evaluation modes in both private and shared TT.
+  Result := Result xor (QWord(Ord(state.Endgames)) shl 62);
+end;
+
 function NextHistoryHash(hash: QWord; key: Int64): QWord; inline;
 begin
   Result := ((hash shl 11) or (hash shr 53)) xor QWord(key) xor QWord($9E3779B97F4A7C15);
@@ -519,7 +527,7 @@ begin
   // Corrections start afresh at go. Older moves can still order the search.
   if state.MoveTable^.Corrected and (entry^.ScoreAge <> state.MoveTable^.Age) then Exit;
   if (entry^.Bound = 0) or (entry^.Key <> board.Key) or
-     (entry^.HistoryHash <> ScoreHistoryHash(state, board.Rule50)) or (entry^.Rule50 <> board.Rule50) or
+     (entry^.HistoryHash <> EvaluationHash(state, board.Rule50)) or (entry^.Rule50 <> board.Rule50) or
      (entry^.Quiescence <> state.UseQuiescence) or
      (entry^.LMR <> state.UseLMR) or
      (entry^.BoootLMR <> state.UseBoootLMR) or
@@ -603,7 +611,7 @@ begin
   index := AtomicTTSelectIndex(state.MoveTable, board.Key);
   entry := @state.MoveTable^.Entries[index];
   if entry^.Key <> board.Key then begin entry^.Key := board.Key; entry^.Move := 0; end;
-  entry^.HistoryHash := ScoreHistoryHash(state, board.Rule50);
+  entry^.HistoryHash := EvaluationHash(state, board.Rule50);
   entry^.Age := state.MoveTable^.Age;
   entry^.ScoreAge := state.MoveTable^.Age;
   entry^.Score := ToTableScore(score, ply);
@@ -793,11 +801,23 @@ begin
 end;
 
 function StaticScore(var board: TBoard; ply: integer; var state: TAdvancedState): integer;
+var ending: TAtomicEnding; strong: integer;
 begin
+  ending := aeNone;
+  if state.Endgames <> egOff then
+  begin
+    ending := AtomicSpecialCases(board, state.Endgames, strong);
+    if ending in [aeKPK, aeKQK] then
+    begin
+      if AtomicBitbaseScore(board, ending, strong, Result) then Exit;
+      ending := aeNone;
+    end;
+  end;
   if state.Net <> nil then
     Result := AtomicNNEvaluate(state.Net^, board, state.Accumulators[ply])
   else Result := state.Evaluator(board, state.Context);
-  if state.Correction <> nil then Result := AtomicCorrectEval(board, state.Correction^, Result);
+  if ending <> aeNone then Result := AtomicEvaluateEnding(board, ending, strong, Result)
+  else if state.Correction <> nil then Result := AtomicCorrectEval(board, state.Correction^, Result);
   if Result > AtomicMateScore - AtomicSearchMaxPly - 1 then
     Result := AtomicMateScore - AtomicSearchMaxPly - 1;
   if Result < -AtomicMateScore + AtomicSearchMaxPly + 1 then
@@ -1295,7 +1315,7 @@ var outcome: TAtomicOutcome; moves, oldQuiet, oldCaptures: TMoveList;
     repetitionKey: Int64; scope: TAtomicMoveScope;
     defend, hasWin, measureLMR, checkWin, rfpCandidate, nullCut: boolean;
     win, hashMove, orderingMove, nullScore, lmpLimit, extendMove: integer;
-    fpGap, fpMargin, ordinal, probScore, probMove: integer;
+    fpGap, fpMargin, ordinal, probScore, probMove, strong: integer;
     probCandidate: boolean;
     lateCandidate, fpCandidate, quietImproving, deltaEligible, deltaAudit: boolean;
 begin
@@ -1750,7 +1770,8 @@ begin
       AtomicBoootUpdateContinuations(state.Continuation^, state.Contexts, ply,
         board, alphaMove, depth, Result - beta, oldQuiet, quietCount,
         state.UseBoootContinuationBonus);
-    if (state.Correction <> nil) and not quiescence and not inCheck then
+    if (state.Correction <> nil) and not quiescence and not inCheck and
+       ((state.Endgames = egOff) or (AtomicSpecialCases(board, state.Endgames, strong) = aeNone)) then
       AtomicLearnCorrection(board, state.Correction^, depth, bestMove, Result,
         state.StaticEvaluations[ply], originalAlpha, beta);
     // Booot Search/FV and HashSave: on fail-low preserve a previous
@@ -1785,7 +1806,8 @@ function AtomicAdvancedSearch(var board: TBoard; depth: integer; nodeLimit: Int6
   fp, delta: PAtomicMovePruning; onRootResearch: TAtomicRootResearch;
   iir: PAtomicIIR; singular: PAtomicSingular;
   correction: PAtomicCorrection; probCut: PAtomicProbCut;
-  rootCosts: PAtomicRootCosts; smp: PSMPContext; shared: TAtomicSharedTT): TAtomicSearchResult;
+  rootCosts: PAtomicRootCosts; smp: PSMPContext; shared: TAtomicSharedTT;
+  endgames: TAtomicEndgameMode): TAtomicSearchResult;
 var scratch: array of TAdvancedState;
     state: TAdvancedState; outcome: TAtomicOutcome; moves, oldCaptures: TMoveList;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount, rootMove: integer;
@@ -1810,6 +1832,7 @@ begin
   state.Evaluator := evaluator;
   state.Context := context;
   state.Net := net;
+  if net <> nil then state.Endgames := endgames;
   // No correction in callbacks, synthetic null or singular exclusion trees.
   if (net <> nil) and useQuiescence then state.Correction := correction;
   state.Stop := stop;
@@ -1851,6 +1874,7 @@ begin
     for i := 0 to High(scratch) do
     begin
       scratch[i].Net := net;
+      scratch[i].Endgames := state.Endgames;
       scratch[i].NodeLimit := nodeLimit;
       scratch[i].Stop := stop;
       scratch[i].StopContext := stopContext;
