@@ -1794,7 +1794,7 @@ begin
   useGroupedTT := false;
   useReversibleTT := true;
   deeperTT := dtOff;
-  boootTTMove := false;
+  boootTTMove := true;
   blastOptions := [abWin];
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
@@ -1845,7 +1845,7 @@ begin
         SendLine('option name BoootWorkerPool type check default false');
         SendLine('option name PersistentTT type check default false');
         SendLine('option name Clear Hash type button');
-        SendLine('option name BoootTTMove type check default false');
+        SendLine('option name BoootTTMove type check default true');
         SendLine('option name GroupedTT type check default false');
         SendLine('option name ReversibleTT type check default true');
         SendLine('option name DeeperTT type combo default off var off var exact var bounds var all');

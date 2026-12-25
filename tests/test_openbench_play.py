@@ -42,8 +42,9 @@ class Embedding(unittest.TestCase):
         internal.send('uci')
         options = internal.until('uciok')
         self.assertIn(marker, options)
-        for key in ('BlastWin', 'ReversibleTT'):
+        for key in ('BlastWin', 'ReversibleTT', 'BoootTTMove'):
             self.assertIn(f'option name {key} type check default true', options)
+        external.send('setoption name BoootTTMove value true')
         # First compare an untouched new build with the explicit winning setup.
         modes = [('true', 'true'), ('false', 'false'), ('true', 'false'),
                  ('false', 'true'), ('true', 'true')]

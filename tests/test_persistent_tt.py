@@ -96,13 +96,14 @@ class PersistentTT(unittest.TestCase):
         options = self.s.setup()
         self.assertIn('option name PersistentTT type check default false', options)
         self.assertIn('option name Clear Hash type button', options)
-        self.assertIn('option name BoootTTMove type check default false', options)
+        self.assertIn('option name BoootTTMove type check default true', options)
         self.s.send('setoption name PersistentTT value true')
 
     def test_booot_tt_move_policy(self):
         for threads, grouped in [(1, 'false'), (4, 'true')]:
             self.s.send(f'setoption name Threads value {threads}')
             self.s.send(f'setoption name GroupedTT value {grouped}')
+            self.s.send('setoption name BoootTTMove value false')
             baseline = self.s.search(START, 'go depth 5')
             self.s.send('setoption name BoootTTMove value true')
             cold = self.s.search(START, 'go depth 5')
@@ -174,6 +175,7 @@ class PersistentTT(unittest.TestCase):
             s.send('setoption name GroupedTT value true')
             s.send('setoption name ReversibleTT value true')
             s.send('setoption name BlastWin value true')
+            s.send('setoption name BoootTTMove value true')
             s.send('setoption name DeeperTT value all')
         for ply in range(1, 16, 2):
             position = ' '.join(GAME.split()[:3 + ply])

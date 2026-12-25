@@ -197,7 +197,8 @@ def main():
     parser.add_argument('--fp', action='store_true')
     parser.add_argument('--delta', action='store_true')
     args = parser.parse_args()
-    options = dict(ReversibleTT=str(args.reversible).lower(), DeeperTT=args.deeper, BlastWin='false')
+    options = dict(ReversibleTT=str(args.reversible).lower(), DeeperTT=args.deeper,
+                   BlastWin='false', BoootTTMove='false')
     if args.lmp:
         options['LateMovePruning'] = 'on'
     if args.delta:

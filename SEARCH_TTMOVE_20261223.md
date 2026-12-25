@@ -1,5 +1,29 @@
 # Escolha do lance guardado na TT
 
+## Atualização após o OpenBench #10 com a Gen01 v00
+
+**Ativar `BoootTTMove=true` por defeito na pesquisa UCI Atomic.** A referência
+anterior está em `checkpoint/pre-boootttmove-gen01-20261224`, commit `ceced56`.
+O [teste #10](https://booot-bench.duckdns.org/test/10/) manteve BlastWin e
+ReversibleTT ligados nos dois lados, Gen01 v00, uma thread, 16 MiB de hash,
+aberturas emparelhadas de ATOMICDB_1102_val.epd e relógio nominal 25+0.50
+ajustado pelos workers. Só variou BoootTTMove.
+
+O servidor aceitou H1 após 974 pares. Foram 852 vitórias, 795 derrotas e
+301 empates. O pentanomial [30, 94, 694, 101, 55] dá LLR +3,0685 para
+0 contra +20 nElo, acima do limite +2,9444. Estimativa descritiva de
++10,17 Elo, intervalo de 95% de +2,11 a +18,24. Sem crashes ou perdas por tempo.
+
+O arquivo contém 2 040 partidas, 92 acima do total oficial, com 1 019
+pares completos e duas partidas sem par. Os PGN não identificam os pares
+aceites. O LLR dos pares arquivados é +3,2492, apenas para diagnóstico.
+O Fairy confirmou zero lances após a explosão no evento 23. No evento 24
+o Cute Chess rejeitou d5b5, que é legal. As duas defesas das pretas perdem
+por explosão imediata, d5b5 b8b5 ou b4c4 a5d5. O par fez 1–1. Retirar
+um par dessa categoria daria LLR +3,0686, mantendo a decisão.
+
+## Ensaio histórico com a v17
+
 23 de dezembro de 2026. A [experiência de IIR](SEARCH_IIR_20261223.md) está preservada em `checkpoint/pre-booot-ttmove-20261223`, commit `e99b04e`. O executável Win64 desta experiência está em `build/search_ttmove/release/booot_atomic.exe`, SHA-256 `03a5b9abea0d7ea2a5d1ae8bb79448eb1989a5df364b6bf924aa815a01f6e4b3`.
 
 **Decisão após o SPRT — manter `BoootTTMove=false`.** O teste atingiu o limite de 600 pares sem aceitar nenhuma hipótese. A opção fica disponível para reavaliação com uma nova rede própria.

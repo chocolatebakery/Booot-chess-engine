@@ -26,7 +26,7 @@ def main():
     tactics['game_44'] = dict(positions())['game_44']
     args.out.mkdir(parents=True)
     settings = dict(Threads=1, Hash=16, BlastLMR='false', BlastQ='false', PersistentTT='false',
-                    ReversibleTT='false')
+                    ReversibleTT='false', BoootTTMove='false')
     manifest = dict(engine=sha(args.engine), net=sha(NET), cases=cases, tactics=tactics,
                     settings=settings, depth=args.depth, rounds=args.rounds)
     (args.out / 'manifest.json').write_text(json.dumps(manifest, indent=2))

@@ -10,7 +10,7 @@ from test_atomic_pv import replay
 
 
 def measure(engine, pos, go, options, threads=1, disable_lmr=False):
-    settings = dict(BlastWin='false', ReversibleTT='false')
+    settings = dict(BlastWin='false', ReversibleTT='false', BoootTTMove='false')
     settings.update({name: 'true' for name in options})
     if disable_lmr:
         settings['LMR'] = 'false'
