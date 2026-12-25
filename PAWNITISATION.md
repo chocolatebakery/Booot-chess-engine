@@ -1,69 +1,36 @@
-# Pawnitisation no Booot-Atomic
+# Pawnitisation on Booot-Atomic
 
-Experiência de 25 de dezembro de 2026, a partir de `65c3c91`. Em Cute Chess
-usar `SearchMode=atomic` e ativar `Pawnitisation`. A opção começa desligada
-e pode ser combinada com qualquer modo de `AtomicEndgames`.
+Experiment of December 25, 2026, from `65c3c91`. In Cute Chess use `SearchMode=atomic` and activate `Pawnitisation`. The option starts off and can be combined with any `AtomicEndgames` mode.
 
-## Ideia e limites
+## Idea and limits
 
-Illion explica [a defesa contra o bispo](https://illion-atomic.netlify.app/2017/10/06/pawnitisation-bad-b/)
-e [as ruturas e o zugzwang](https://illion-atomic.netlify.app/2017/10/13/pawnitisation-breaking/).
-O [estudo público](https://lichess.org/study/iS3Dp19A) fornece as posições
-usadas nos testes. Os diagramas servem apenas para validação.
+Illion explains [the defense against the bishop](https://illion-atomic.netlify.app/2017/10/06/pawnitisation-bad-b/) and [pawn breaks and zugzwang](https://illion-atomic.netlify.app/2017/10/13/pawnitisation-breaking/). The [public study](https://lichess.org/study/iS3Dp19A) provides the positions used in the tests. The diagrams are for validation only.
 
-A [implementação em Pascal](uAtomicPawnitisation.pas) procura um bispo
-extra, reis e igual número de peões, sem outras peças. A defesa pode ser
-boa se todos os peões defensores estiverem fora da cor do bispo e a
-estrutura resistir às trocas. A pesquisa pode assim escolher uma jogada
-que **entra** nesse final ou evitar uma simplificação desfavorável.
-Não há adjudicação de empates, alteração da geração de lances ou do datagen.
+The [implementation in Pascal](uAtomicPawnitisation.pas) looks for positions with both kings, equal pawn counts, a single bishop and no other pieces. The defense can be good if all the defending pawns are on squares of the opposite color to the bishop and the structure resists trade. The search can thus choose a move that **enters** this endgame or avoid an unfavorable simplification. This does not adjudicate draws or change move generation or datagen.
 
-O teste estrutural reutiliza as máscaras de peões passados do Booot. Para
-cada avanço possível por coluna, procura o primeiro bloqueio ou contacto
-e simula a remoção dos dois peões numa troca. Se houver escolha, basta
-ao defensor uma resposta que conserve a estrutura. Quando o contacto já
-existe, o atacante pode escolher a captura ou o avanço. Uma troca pode
-libertar outro peão, por isso o procedimento volta a examinar todas as
-colunas. O modelo deixa as peças não peões para a pesquisa real.
-Peões dobrados, passados ou esgotamento do orçamento de 128 estados
-impedem o ajuste.
+The structural test reuses Booot's passed pawn masks. For every possible advance by file, look for the first block or contact and simulate the removal of the two pawns in a change. If there is a choice, it is sufficient for the defender to answer that will preserve the structure. When contact already exists, the attacker can choose capture or advance. An exchange can free another pawn, so the procedure goes back to examining all the files. The model leaves non-pawn pieces for the real search. Doubled or passed pawns and exhaustion of the 128-state budget prevent adjustment.
 
-Para detetar risco de zugzwang, o rei defensor precisa de acesso próximo
-a duas casas vizinhas fora da cor do bispo. Excluem-se casas ocupadas,
-ataques dos peões e zonas de explosão após avanços imediatos. Em xeque,
-perante ameaça de explosão imediata ou possível captura en passant, a
-avaliação habitual prevalece. Estes filtros são aproximações.
+To detect the risk of zugzwang, the defending king needs close access to two neighboring squares outside the bishop's color. Occupied squares, pawn attacks and blast zones are excluded after immediate progress. In check, in the face of threat of immediate explosion or possible capture en passant, the usual assessment prevails. These filters are approximations.
 
-Quando a estrutura parece estável, só a vantagem do lado do bispo é
-dividida por 64. O fator experimental deixa uma pequena diferença entre
-lances de espera. A opção também avalia em zero finais puros de um ou
-dois pares de peões isolados nas mesmas colunas, frente a frente e sem
-xeque. Isso cobre linhas em que o bispo desaparece na explosão e afeta
-essas configurações independentemente de como foram atingidas.
+When the structure seems stable, only the advantage of the bishop's side is divided by 64. The experimental factor leaves a small difference between waiting moves. The option also evaluates at zero pure pawn endings of one or two pairs of isolated pawns in the same files, face to face and without check. This covers lines in which the bishop disappears in the explosion and affects these settings regardless of how they were hit.
 
-## Teste local
+## Local test
 
-Gen01 v00, uma thread, profundidade 6, sem tabelas de três peças. Valores
-em centipeões do ponto de vista do lado a jogar.
+Gen01 v00, one thread, depth 6, no three-piece tables. Values in centipawns from the perspective of the side to move.
 
-| Posição | Desligado | Ligado | Escolha com a opção ligada |
+| Position | Off | On | Move with the option enabled |
 |---|---:|---:|---|
-| Defesa básica | +837 | +13 | Bb5+ |
-| Peões ligados | +1014 | +15 | Kf2 |
-| Peões separados estáveis | +980 | +16 | f4 |
-| Peões separados vulneráveis | +1019 | +973 | b4 |
-| Zugzwang com bispo | +1454 | +1248 | Bg5 |
-| Depois de 24.d4 | −752 | −14 | ...d5 |
-| Exemplo básico depois de g4 | −634 | −13 | ...fxg3 e.p. |
+| Basic defense | +837 | +13 | Bb5+ |
+| Linked pawns | +1014 | +15 | Kf2 |
+| Separated stable pawns | +980 | +16 | f4 |
+| Vulnerable separate pawns | +1019 | +973 | b4 |
+| Zugzwang with bishop | +1454 | +1248 | Bg5 |
+| After 24.d4 | −752 | −14 | ...d5 |
+| Basic example after g4 | −634 | −13 | ...fxg3 e.p. |
 
-A profundidade 9, o caso básico manteve +13 e as defesas ...d5 e
-...fxg3 continuaram a ser escolhidas. No [exemplo de peões separados](https://lichess.org/study/iS3Dp19A/8IPwtxaM)
-o resultado voltou a +931. A avaliação pode mudar bruscamente quando uma
-variante sai dos padrões reconhecidos. Ainda falta validar a estabilidade
-em jogo e medir o efeito em Elo.
+Depth 9, the basic case maintained +13 and defenses ...d5 and ...fxg3 continued to be chosen. In [example of separate pawns](https://lichess.org/study/iS3Dp19A/8IPwtxaM) the result returned to +931. The evaluation can change abruptly when a variant comes out of the recognized standards. There is still a need to validate the stability in play and measure the effect on Elo.
 
-Exemplo UCI com a rede Gen01 v00 carregada. O comando `eval` apresenta
-a avaliação da rede e a classificação estática. `go` pesquisa normalmente.
+Example UCI with loaded Gen01 v00 neural network. The `eval` command presents neural network evaluation and static classification. `go` searches normally.
 
 ```text
 uci
@@ -74,50 +41,35 @@ eval
 go depth 6
 ```
 
-Para repetir os [testes](tests/test_pawnitisation.py), definir
-`BOOOT_TEST_ENGINE` e `BOOOT_TEST_NET` e executar
-`python tests/test_pawnitisation.py -v` a partir da pasta do motor.
-O teste de lances a profundidade 6 usa a rede D79EE229.
+To repeat [tests](tests/test_pawnitisation.py), set `BOOOT_TEST_ENGINE` and `BOOOT_TEST_NET` and run `python tests/test_pawnitisation.py -v` from the engine folder. The move test depth 6 uses the D79EE229 neural network.
 
-## Estudos de Tipau e Illion
+## Studies by Tipau and Illion
 
-Os [testes adicionais](tests/test_study_endgames.py) usam posições dos
-dois estudos para verificar lances e resultados. Os comentários e as
-partidas não entram no treino. As opções são independentes.
+[additional tests](tests/test_study_endgames.py) use positions from both studies to check moves and results. Comments and games do not enter training. Options are independent.
 
-- Com `AtomicEndgames=full`, [a manobra de rei e dama](https://lichess.org/study/ikJM4K3L/O9A1kApR)
-  influencia KQKP e KQPKP. Com reis ligados, a avaliação favorece aproximar
-  o rei do peão inimigo, pressionar esse peão com a dama e reduzir as casas
-  disponíveis para o rei defensor manter o contacto. Para estimar a pressão
-  depois de o defensor se mover, retira-se o rei defensor da ocupação usada
-  nos raios da dama. A captura só restringe as casas de contacto se a
-  explosão poupar o rei atacante. São estimativas geométricas. O gerador
-  continua a determinar a legalidade. Mantém-se o limite global de 150 cp.
-- Com `Pawnitisation=true`, [o segundo problema de Illion](https://lichess.org/study/iS3Dp19A/XXiVYZ87)
-  motiva uma exceção ao cálculo do espaço de espera. Se o rei bloqueia
-  o avanço duplo de um peão na coluna vizinha, o atacante a jogar pode
-  preparar uma zona de explosão em dois avanços. Depois de Kd5, Kb7,
-  c4, Kc7, Be7 e f5, a ameaça de c5 seguido de c6 impede que o motor
-  reduza a avaliação de +895 para +13 cp. A profundidade 7, a Gen01 v00
-  escolheu Kd5 no início do problema e c5 nessa posição intermédia.
+- With `AtomicEndgames=full`, [the maneuver of king and queen](https://lichess.org/study/ikJM4K3L/O9A1kApR)
+  influences KQKP and KQPKP. With kings connected, the evaluation favors approximation
+  The king of the enemy pawn, press this pawn with the queen and reduce the squares
+  available to the defender king to maintain contact
+  after the defender moves, withdraws the king defender of the occupation used
+  The capture restricts the contact squares only if the
+  The explosion saves the attacking king, it's geometric estimates
+  The overall limit of 150 cp remains.
+- With `Pawnitisation=true`, [Illion's second problem](https://lichess.org/study/iS3Dp19A/XXiVYZ87)
+  motivates an exception to the calculation of the waiting space. If the king blocks
+  the double advance of a pawn in the neighboring file, the attacker to play can
+  Prepare a blast zone on two advances after Kd5, Kb7,
+  c4, Kc7, Be7 and f5, the threat of c5 followed by c6 prevents the engine
+  reduce the evaluation from +895 to +13 cp. Depth 7, to Gen01 v00
+  chose Kd5 at the beginning of the problem and c5 at that intermediate position.
 
-### Ensaio de conversão
+### Conversion test
 
-Comparámos a revisão anterior `bf33c8a` e esta alteração, ambas com
-`AtomicEndgames=full` e `Pawnitisation=false`. As brancas tentaram
-converter os quatro finais de Tipau com dama e peão adversário (Corners 2
-e King Walk 1 a 3), uma vez a cada profundidade de 4 a 7. As pretas
-usaram sempre a revisão anterior na mesma profundidade. Rede Gen01 v00,
-uma thread, repetição e reclamações de empate pelo python-chess, limite
-de 80 meios-lances por tentativa.
+We compared the previous revision `bf33c8a` and this amendment, both with `AtomicEndgames=full` and `Pawnitisation=false`. White tried to convert the four endgames of Tipau with queen and opposing pawn (Corners 2 and King Walk 1 to 3), once every depth from 4 to 7. Black always used the previous revision at the same depth. Gen01 v00 network, one thread, repetition and draw claims by python-chess, limit of 80 plies per attempt.
 
-| Brancas | Vitórias | Empates | Sem conclusão |
+| White | Wins | Draws | Unfinished |
 |---|---:|---:|---:|
-| Anterior | 4 | 11 | 1 |
-| Com a manobra | 8 | 7 | 1 |
+| Prev | 4 | 11 | 1 |
+| With the maneuver | 8 | 7 | 1 |
 
-O conjunto é pequeno e foi usado no desenvolvimento. O resultado não
-estima Elo. A proposta separada de bonificar o canto com duas damas foi
-retirada depois de perder uma conversão a profundidade 7. A ligação dos
-reis em KQK continua coberta pela tabela de três peças. A corrida de peões
-do último capítulo fica como teste de regressão.
+The set is small and was used in development. The result does not estimate Elo. The separate proposal to subsidize the corner with two queens was withdrawn after losing a conversion to depth 7. The connection of the kings in KQK remains covered by the three-piece table. The pawn race of the last chapter is as a regression test.
