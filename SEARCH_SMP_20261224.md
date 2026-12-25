@@ -1,44 +1,44 @@
-# Iterações independentes no Booot-Atomic
+# Independent Iterations in Booot-Atomic
 
-24 de dezembro de 2026. **Manter `BoootSMP=false` e a divisão da raiz por defeito.** A versão experimental precisou de mais do dobro do tempo a D8. A medição de custo justifica adiar o SPRT. A diferença de Elo continua desconhecida.
+December 24, 2026. **Keep `BoootSMP=false` and the root division by default.** The experimental version required more than twice the time to D8. Cost measurement justifies delaying SPRT. The difference of Elo remains unknown.
 
-## O que recuperámos do Booot
+## What we got from Booot
 
-No [Booot original](uSearch.pas#L420), `Think` prepara os auxiliares com `CopyThread`, executa `Iterate(1)`, interrompe os outros trabalhadores e compara as profundidades concluídas. Um empate favorece o score mais alto. Aplicámos esse critério em [ExecuteSMP](uAtomicUci.pas). Em igualdade de profundidade e score fica o primeiro trabalhador, a começar pelo principal.
+In [Original Booot](uSearch.pas#L420), `Think` prepares the assistants with `CopyThread`, executes `Iterate(1)`, interrupts the other workers and compares the completed depths. A draw favors the highest score. We applied this criterion in [RunSMP](uAtomicUci.pas). In equal depth and score is the first worker, starting with the main one.
 
-Com `SearchMode=atomic`, `Threads>1` e `BoootSMP=true`, cada trabalhador percorre a raiz inteira pelo mesmo `Iterate` da pesquisa com uma thread. Conserva a sua PV, janelas de aspiração, histórico, acumuladores e TT. Só uma iteração completa, à profundidade pedida e dentro da janela, pode substituir a PV estável. O principal controla o relógio e a reserva. Um limite de nós vale para o conjunto. Depois de juntar os auxiliares, o principal publica a PV vencedora e um único `bestmove`. Se ninguém terminar D1, escolhe um lance legal da lista permitida.
+With `SearchMode=atomic`, `Threads>1` and `BoootSMP=true`, each worker runs the entire root through the same `Iterate` of the search with one thread. It preserves its PV, suction windows, history, accumulators and TT. Only a complete iteration, at the required depth and inside the window, can replace the stable PV. The main one controls the watch and the reservation. A limit of nodes is valid for the set. After joining the auxiliaries, the principal publishes the winning PV and a single `bestmove`. If no one finishes D1, chooses a legal move from the allowed list.
 
-A deteção de terminais e a filtragem de `searchmoves` precedem o lançamento. Limitamos os trabalhadores ao número de lances permitidos. A D1, se faltar uma sugestão privada, cada auxiliar dá prioridade ao lance do seu índice na lista filtrada. Esta variação inicial procura evitar que os trabalhadores repitam exatamente a mesma árvore. `BoootWorkerPool` e `BoootRootBalance` só se aplicam à divisão da raiz.
+Terminal detection and `searchmoves` filtering precede launch. We limit workers to the number of moves allowed. The D1, if a private suggestion is missing, each assistant gives priority to the move of its index in the filtered list. This initial variation seeks to prevent workers from repeating exactly the same tree. `BoootWorkerPool` and `BoootRootBalance` only apply to root division.
 
-## Limite da partilha
+## Sharing limit
 
-O original tem uma TT global. Aqui, `Hash` continua a ser o orçamento total das TTs privadas. Uma [tabela auxiliar](uAtomicSMP.pas) por comando `go` acrescenta 1 024 entradas de metadados fora desse orçamento. Uma secção crítica protege a leitura e a escrita da entrada inteira. A chave completa tem de coincidir e o autor tem de ser outro trabalhador. A partir de três plies restantes, um nó concluído pode publicar o lance que elevou alfa. Uma entrada mais profunda fica protegida.
+The original has a global TT. Here, `Hash` remains the total budget of private TTs. A [auxiliary table](uAtomicSMP.pas) per `go` command adds 1 024 metadata entries out of that budget. A critical section protects reading and writing from the entire entry. The complete key has to match and the author has to be another worker. From three remaining plies, a completed node can publish the move that raised alpha. A deeper entrance is protected.
 
-Em [Search](uAtomicSearchAdvanced.pas), a sugestão só participa na ordenação da lista gerada quando falta um lance privado. Mantêm-se a validação de lances silenciosos, o SEE Atomic e as condições privadas de pruning e extensão singular. As pesquisas auxiliares de verificação ficam isoladas. Não há transferência de scores, limites ou histórico de repetição. A ordem de chegada das sugestões pode alterar a árvore com LMR.
+In [Search](uAtomicSearchAdvanced.pas), the suggestion only participates in sorting the generated list when a private move is missing. The validation of silent moves, Atomic SEE and private conditions of running and singular extension are maintained. Auxiliary verification searches are isolated. There is no transfer of scores, limits or repetition history. The order of arrival of the suggestions may change the tree with LMR.
 
-Com `SearchDiagnostics=true`, `smpworker` mostra os nós totais e os nós de iterações concluídas de cada trabalhador. A linha `smp` identifica o vencedor (zero é o principal), a profundidade, as consultas que devolveram uma sugestão externa e as escritas aceites. Uma consulta bem-sucedida não prova que o lance mudou a ordem ou poupou trabalho. A PV final indica a soma dos nós de iterações concluídas. `search end` inclui também os nós interrompidos.
+With `SearchDiagnostics=true`, `smpworker` shows the completed total nodes and iteration nodes of each worker. The `smp` line identifies the winner (zero is the principal), the depth, the queries that returned an external suggestion and the accepted writings. A successful consultation does not prove that the move changed order or saved work. The final PV indicates the sum of the completed iteration nodes. `search end` also includes the interrupted nodes.
 
-## Medições locais
+## Local measurements
 
-Windows x64, Ryzen 5 3600XT, FPC 3.2.2, Gen01 v00, 16 MiB de hash total, `PersistentTT=false`, `BoootProbCut=off`. Usámos as mesmas 23 posições gerais do ensaio anterior, excluindo `game_44` por paragem antecipada de mate. Após aquecimento, fizemos duas rondas em ordem inversa e uma terceira com diagnósticos. Os tempos são a mediana das somas por ronda de `go` a `bestmove`. A profundidade média a 150 ms inclui as 46 pesquisas sem diagnósticos. A coluna de nós usa a passagem separada com diagnósticos e inclui trabalho interrompido.
+Windows x64, Ryzen 5 3600XT, FPC 3.2.2, Gen01 v00, 16 MiB of total hash, `PersistentTT=false`, `BoootProbCut=off`. We used the same 23 general positions from the previous test, excluding `game_44` by early mate stop. After heating, we did two rounds in reverse and a third with diagnostics. Times are the median of sums per round from `go` to `bestmove`. The average depth at 150 ms includes 46 undiagnosed searches. The node file uses separate passage with diagnostics and includes interrupted work.
 
-| Pesquisa | D7 | D8 | Nós a D8 | Profundidade média a 150 ms |
+| Search | D7 | D8 | Nodes to D8 | Average depth at 150 ms |
 |---|---:|---:|---:|---:|
-| Uma thread | 3,413 s | 10,668 s | 8 246 738 | 6,80 |
-| Divisão atual, seis threads | 2,524 s | 6,994 s | 10 201 386 | 7,35 |
-| BoootSMP, seis threads | 4,517 s | 14,517 s | 50 612 523 | 6,76 |
+| A thread | 3.413 s | 10,668 s | 8 246 738 | 6,80 |
+| Current division, six threads | 2,524 s | 6.994 s | 10 201 386 | 7,35 |
+| BoootSMP, six threads | 4.517 s | 14.517 s | 50 612 523 | 6,76 |
 
-A D8 registámos 54 192 sugestões externas e 318 489 escritas. Os auxiliares venceram sete desempates por score. A 150 ms, na passagem de diagnóstico, um auxiliar chegou uma profundidade além do principal em cinco posições. Em conjunto, os trabalhadores pesquisaram 4,96 vezes os nós da divisão atual a D8. Este ensaio não separa o custo da sincronização do trabalho repetido.
+D8 recorded 54 192 external suggestions and 318 489 written. The auxiliaries won seven tiebreakers by score. At 150 ms, in the passage of diagnosis, an auxiliary arrived a depth beyond the main in five positions. Together, the workers researched 4.96 times the nodes of the current division to D8. This test does not separate the cost of synchronization from repeated work.
 
-Na passagem de diagnóstico houve diferenças de lance face à divisão atual em duas posições a D7 e uma a D8. Repetimos as três sem LMR. Os três modos coincidiram em `opening_166` (D7, `g1f3`, −85 cp), `game_7_ply_16` (D7, `h2h4`, −160 cp) e `opening_73` (D8, `d2d4`, +133 cp). Resultados em `build/search_smp/no_lmr.json`.
+In the passage of diagnosis there were differences in play compared to the current division in two positions the D7 and one to D8. We repeat all three without LMR. The three modes coincided in `opening_166` (D7, `g1f3`, −85 cp), `game_7_ply_16` (D7, `h2h4`, −160 cp) and `opening_73` (D8, `d2d4`, +133 cp). Results on `build/search_smp/no_lmr.json`.
 
-Passaram 46 testes Python e o [teste Pascal das sugestões](tests/test_smp_hints.pas). A cobertura inclui 24 posições táticas a D5, oito posições sem LMR a D6, repetição, explosão, subpromoções, TT persistente, cancelamento e 64 trabalhadores numa raiz com 88 lances legais. O bench manteve 197 326 nós. A validação desta versão foi feita em Windows.
+46 Python and [Pascal test of suggestions](tests/test_smp_hints.pas) tests passed. The coverage includes 24 tactical positions at D5, eight positions without LMR at D6, repetition, explosion, subpromotions, persistent TT, cancellation and 64 workers at a root with 88 legal moves. The benth kept 197 326 nodes. Validation of this version was done on Windows.
 
-## Reprodução
+## Reproduction
 
-O checkpoint `checkpoint/pre-booot-smp-20261224` aponta para `a213b1c`. O executável anterior continua em `build/search_balance/release/booot_atomic.exe`. O candidato tem SHA-256 `673df8abba7eb71ba4934d014a1df36a645a6cc2290f70569505d83687a8ac13`. A rede tem SHA-256 `d79ee2299cfe36e4414994c40df470a97da780eaab4e5aa31eb505e2e07af31c`. Os manifestos e os registos estão em `build/search_smp/{depth7,depth8,clock150}`.
+Checkpoint `checkpoint/pre-booot-smp-20261224` points to `a213b1c`. The previous executable continues in `build/search_balance/release/booot_atomic.exe`. The candidate has SHA-256 `673df8abba7eb71ba4934d014a1df36a645a6cc2290f70569505d83687a8ac13`. The neural network has SHA-256 `d79ee2299cfe36e4414994c40df470a97da780eaab4e5aa31eb505e2e07af31c`. The manifests and records are in `build/search_smp/{depth7,depth8,clock150}`.
 
-Na raiz do projeto, em CMD, escolher diretórios de saída novos.
+At the project root, in CMD, choose new output directories.
 
 ~~~cmd
 set "BOOOT_TEST_NET=%CD%\nets\gen01_v00.nnue"
@@ -49,4 +49,4 @@ python Booot-chess-engine\tests\atomic_smp_probe.py "%BOOOT_TEST_ENGINE%" build\
 python Booot-chess-engine\tests\atomic_smp_probe.py "%BOOOT_TEST_ENGINE%" build\search_smp\repeat150 --movetime 150
 ~~~
 
-Antes de partilhar scores, medir quantas consultas externas satisfariam as condições locais de profundidade, limites, histórico, regra dos 50 lances e distância de mate. Uma primeira medição pode contar oportunidades sem aplicar cortes.
+Before sharing scores, measuring how many external queries would satisfy local conditions of depth, limits, history, rule of 50 moves and mate distance. A first measurement can count opportunities without applying cuts.

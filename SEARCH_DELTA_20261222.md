@@ -1,57 +1,57 @@
-# Delta Pruning na quiescência Atomic
+# Delta Pruning in Atomic Quiescence
 
-22 de dezembro de 2026. A [versão anterior](SEARCH_SEE_20261222.md) está em `checkpoint/pre-delta-20261222`, commit `8e5f59e`. Executável Win64 em `build/search_delta/release/booot_atomic.exe`, SHA-256 `a3284e373838946d551e067d460550141dea9d903226e91eba22d4d2861a8570`.
+December 22, 2026. [previous version](SEARCH_SEE_20261222.md) is in `checkpoint/pre-delta-20261222`, commit `8e5f59e`. Win64 Executable on `build/search_delta/release/booot_atomic.exe`, SHA-256 `a3284e373838946d551e067d460550141dea9d903226e91eba22d4d2861a8570`.
 
-**Decisão — manter `DeltaPruning=off`.** Na série geral à profundidade 6, a versão conservadora poupou 0,45% dos nós e demorou mais 3,10%. A profundidade média com 50 ms ficou igual. Não há evidência suficiente para gastar um torneio nesta experiência.
+**Decision — Keep `DeltaPruning=off`.** In the general series at depth 6, the conservative version saved 0.45% of the nodes and took over 3.10%. The average depth with 50 ms was equal. There is not enough evidence to spend a tournament on this experience.
 
-## Critério do Booot
+## Booot Criteria
 
-Na [função FV](uSearch.pas#L1167), o Booot soma [80 pontos](uSearch.pas#L58) à avaliação estática usada para stand pat. Protege o destino do lance anterior e combina uma estimativa do valor da vítima com uma segunda condição para trocas sem ganho. O Atomic conserva a margem, a proteção do destino e a atualização do melhor valor com a estimativa abaixo ou igual a alfa. Usa o [SEE de explosão](uAtomicSee.pas) para contar todas as perdas e ganhos da captura.
+In [FV function](uSearch.pas#L1167), Booot adds [80 points](uSearch.pas#L58) to the static evaluation used for stand pat. Protects the fate of the previous move and combines an estimate of the victim's value with a second condition for unearned exchanges. Atomic retains the margin, protection of destination and updating the best value with the estimate below or equal to alpha. Use [SEE OF EXPLOSION](uAtomicSee.pas) to count all losses and capture gains.
 
-A experiência final aplica apenas a segunda condição, limitada a trocas estritamente negativas. Não há corte automático por número de lances. O cálculo exige NNUE, quiescência, janela nula longe dos scores de mate e `stand pat + 80 <= alfa`. A primeira jogada tática é sempre pesquisada.
+The final experience applies only the second condition, limited to strictly negative exchanges. There's no automatic cut by number of moves. The calculation requires NNUE, quiescence, null window away from mate scores and `stand pat + 80 <= alpha`. The first tactical move is always researched.
 
-O motor exclui evasões, defesas de explosão, posições com reis adjacentes, possibilidade de explosão imediata para qualquer lado, en passant disponível, contador de 50 lances a partir de 90 meios-lances e posições com menos de duas peças além de peões e rei em qualquer lado. Protege o lance da TT, promoções, capturas na casa do lance anterior, trocas iguais e ganhos materiais. Para os restantes candidatos, `AtomicCaptureTactic` protege finais, xeques, ameaças de explosão e novas linhas de ataque. O custo destas verificações entra nas medições.
+The engine excludes evasions, blast defenses, positions with adjacent kings, possibility of immediate explosion anywhere, en passant available, counter 50 moves from 90 plies and positions with less than two pieces besides pawns and king anywhere. Protects TT's move, promotions, home captures from the previous move, equal exchanges and material gains. For the remaining candidates, `AtomicCaptureTactic` protects endgames, sheikhs, explosion threats and new attack lines. The cost of these checks enters the measurements.
 
-## Seleção do critério
+## Criterion selection
 
-Com `DeltaPruning=audit` o motor pesquisa os candidatos e conta os que atingem beta. Com `on` a árvore muda e a contagem de capturas omitidas pode ser diferente. As três versões usaram os mesmos 24 casos gerais à profundidade 6 e a v17.
+With `DeltaPruning=audit` the engine looks for candidates and counts those who hit beta. With `on` the tree changes and the missed catch count may be different. The three versions used the same 24 general cases at depth 6 and v17.
 
-| Versão | Candidatos em audit | Atingiram beta | Nós em on | Mudanças de melhor lance |
+| Version | Candidates in audit | They hit beta | Nodes on | Changes of best move |
 |---|---:|---:|---:|---:|
-| Margem de 80 mais a parte positiva do SEE | 127 020 | 1 126 | 1 446 415 | 2 |
-| Mesma margem, protegendo a primeira jogada | 69 579 | 250 | 1 485 724 | 0 |
-| Primeira protegida, apenas SEE negativo | 54 521 | 45 | 1 430 301 | 0 |
+| Margin of 80 plus the positive part of SEE | 127 020 | 1 126 | 1 446 415 | 2 |
+| Same margin, protecting the first move | 69 579 | 250 | 1 485 724 | 0 |
+| First protected, only negative SEE | 54 521 | 45 | 1 430 301 | 0 |
 
-Na versão final, à profundidade 7, 116 dos 101 949 candidatos atingiram beta. Nas 24 posições de mate à profundidade 5 nenhum dos 1 027 candidatos atingiu beta. A auditoria não encontrou scores de mate perdidos nestas séries. Estes números contam ocorrências na árvore, incluindo as várias iterações da mesma posição.
+In the final version, at depth 7, 116 out of 101 949 candidates reached beta. In the 24 matt positions to depth 5 none of the 1,027 candidates hit beta. The audit found no matt scores lost in these series. These numbers count occurrences in the tree, including the various iterations of the same position.
 
-### Exemplo de risco residual
+### Example of residual risk
 
 ```text
 r2qk1r1/1bpn4/4pppp/pp1P4/Nb3P1P/2P4N/PP6/R1BQKB1R w KQq - 1 12
 ```
 
-Em `game_4_ply_16`, depois de `c3a4 d5e4 d4d5 f8b4 c2c3 b8d7`, a captura `c3b4` perde o peão de c3 e o cavalo de a4 para eliminar o bispo de b4. O SEE é −100. A avaliação estática de −73 mais a margem dá 7, abaixo de alfa (26). A pesquisa devolveu 275 na janela [26, 27], suficiente para atingir beta. O valor devolvido nessa janela é um limite. Este exemplo mostra o risco de omitir um lance mesmo depois dos filtros táticos.
+In `game_4_ply_16`, after `c3a4 d5e4 d4d5 f8b4 c2c3 b8d7`, the capture `c3b4` loses the pawn of c3 and the horse of a4 to eliminate the bishop of b4. The SEE is −100. Static evaluation of −73 plus margin is 7, below alpha (26). The search returned 275 in the window [26, 27], enough to achieve beta. The value returned in this window is a limit. This example shows the risk of omitting a move even after the tactical filters.
 
-## Resultados da versão conservadora
+## Results of the conservative version
 
-Uma thread, TT fria de 16 MiB, rede v17 e restantes opções de referência. Seis pares alternados por série após aquecimento, sem diagnósticos durante as medições de tempo. Os tempos são medianas por execução e as variações percentuais usam a mediana das diferenças relativas emparelhadas.
+A thread, 16 MiB cold TT, neural network v17 and other reference options. Six pairs alternated by series after heating, no diagnoses during time measurements. The times are medians per execution and the percentage variations use the median of the paired relative differences.
 
-| Série | Off | On |
+| Series | Off | On |
 |---|---:|---:|
-| Gerais, profundidade 6 | 1 436 750 nós | 1 430 301 nós |
-| Gerais, profundidade 6 | 1 999 ms | 2 063 ms |
-| Gerais, profundidade 7, diagnóstico | 3 804 423 nós | 3 789 185 nós |
-| Mates, profundidade 5 | 577 843 nós | 576 836 nós |
-| 30 000 nós por posição | profundidade média 5,375 | 5,417 |
-| 50 ms por posição | profundidade média 5,500 | 5,500 |
+| General, depth 6 | 1 436 750 nodes | 1 430 301 nodes |
+| General, depth 6 | 1 999 ms | 2 063 ms |
+| General, depth 7, diagnosis | 3 804 423 nodes | 3 789 185 nodes |
+| Mates, depth 5 | 577 843 nodes | 576 836 nodes |
+| 30 000 nodes per position | average depth 5.375 | 5,417 |
+| 50 ms per position | average depth 5,500 | 5,500 |
 
-A versão ativa omitiu 59 951 capturas na série geral à profundidade 6. A diferença líquida foi de 6 449 nós. Todos os melhores lances coincidiram às profundidades 6 e 7. À profundidade 6 mudaram as avaliações de `game_6_ply_16` (+795 para +770) e `game_8_ply_16` (+353 para +359). À profundidade 7 houve três alterações de avaliação. Nas posições de mate coincidiram os melhores lances, distâncias e variantes principais finais.
+The active version omitted 59 951 catches in the general series to depth 6. The net difference was 6 449 nodes. All the best moves coincided with depths 6 and 7. At depth 6 the evaluations changed from `game_6_ply_16` (+795 to +770) and `game_8_ply_16` (+353 to +359). At depth 7 there were three evaluation changes. In mate positions coincided the best moves, distances and final main variants.
 
-Passaram 27 programas Pascal e 64 testes Python no Windows. A opção desligada reproduziu as 24 posições da versão anterior à profundidade 5. A auditoria preservou as iterações, scores, nós e variantes da série geral à profundidade 6. Os testes cobrem a margem exata com NNUE nula, o destino anterior, a primeira captura, o mate por descoberta `d4c2`, as janelas de mate, a TT de 32 bytes, uma e quatro threads e interrupções. O perft inicial manteve 197 326 nós.
+They passed 27 Pascal programs and 64 Python tests on Windows. The off option reproduced the 24 positions of the version prior to depth 5. The audit preserved the iterations, scores, nodes and variants of the general series to depth 6. The tests cover the exact margin with NNUE zero, the previous destination, the first capture, the mate by `d4c2`, the mate windows, the TT 32 bytes, one and four threads and interruptions. The initial perft maintained 197 326 nodes.
 
-## Reprodução
+## Reproduction
 
-Em `build/search_delta` ficaram os ensaios `pilot-results.json`, `later-results.json` e `negative-results.json`, as medições em `paired` e os perfis de TT com a opção ligada e desligada. As versões `negative` e `release` têm o mesmo SHA-256. Para repetir os testes a partir da raiz do workspace, escolher uma pasta de saída nova.
+In `build/search_delta` were the tests `pilot-results.json`, `later-results.json` and `negative-results.json`, the measurements in `paired` and the TT profiles with the option switched on and off. The `negative` and `release` versions have the same SHA-256. To repeat tests from the workspace root, choose a new output folder.
 
 ```powershell
 $p = 'Booot-chess-engine/tests'
@@ -61,4 +61,4 @@ python "$p/test_delta.py" -v
 python "$p/atomic_mate_probe.py" $env:BOOOT_TEST_ENGINE build/search_delta/repeat_01 --option DeltaPruning
 ```
 
-Para inspecionar um caso via UCI, usar `setoption name SearchDiagnostics value true` e `setoption name DeltaPruning value audit`. A linha `delta_sample` apresenta a profundidade restante na quiescência, ordinal, avaliação estática, margem, beta, score e sequência UCI.
+To inspect a case via UCI, use `setoption name SearchDiagnostics value true` and `setoption name DeltaPruning value audit`. The `delta_sample` line presents the remaining depth in the quiescence, ordinal, static evaluation, margin, beta, score and UCI sequence.

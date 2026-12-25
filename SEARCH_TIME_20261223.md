@@ -1,101 +1,101 @@
-# Gestão de tempo do Booot em Atomic
+# Booot Time Management in Atomic
 
-23 de dezembro de 2026. A [versão anterior](SEARCH_DELTA_20261222.md) está preservada em `checkpoint/pre-booot-time-20261222`, commit `035fa01`. Executável Win64 em `build/search_time/release/booot_atomic.exe`, SHA-256 `2169a5acd278be9f6509e38cbe6ea63456a712f244e2adc2f378072b73d34a39`.
+December 23, 2026. [previous version](SEARCH_DELTA_20261222.md) is preserved in `checkpoint/pre-booot-time-20261222`, commit `035fa01`. Win64 Executable on `build/search_time/release/booot_atomic.exe`, SHA-256 `2169a5acd278be9f6509e38cbe6ea63456a712f244e2adc2f378072b73d34a39`.
 
-**Decisão — ativar `BoootTime=true` por defeito.** O SPRT a 5+0.1 aceitou H1 após 180 pares. O executável do confronto em `build/search_time/release` conserva o valor anterior. O checkpoint `checkpoint/pre-booot-time-default-20261223` preserva o código de `83dc118`.
+**Decision — activate `BoootTime=true` by default.** SPRT at 5+0.1 accepted H1 after 180 pairs. The `build/search_time/release` match executable saves the previous value. Checkpoint `checkpoint/pre-booot-time-default-20261223` preserves the `83dc118` code.
 
-A versão com a opção ativa por defeito está em `build/search_time/approved/booot_atomic.exe`, SHA-256 `60eadeebc3b756664ee3c68efff6a21844c079e9b0a22b4e8e3e5f093f20171f`. Apenas mudou o valor inicial e anunciado via UCI. Para recuperar a gestão anterior, usar `setoption name BoootTime value false`. Uma GUI com opções guardadas pode sobrepor-se ao novo valor.
+The version with the option enabled by default is `build/search_time/approved/booot_atomic.exe`, SHA-256 `60eadeebc3b756664ee3c68efff6a21844c079e9b0a22b4e8e3e5f093f20171f`. Only changed the initial value and announced via UCI. To recover previous management, use `setoption name BoootTime value false`. A GUI with stored options can override the new value.
 
-## Confronto de força
+## Playing strength test
 
-Em `build/search_time/sprt_01`, o mesmo executável jogou com a v17, uma thread e 16 MiB de hash por motor, seis partidas simultâneas. Só variou `BoootTime`. O livro forneceu 180 linhas distintas de oito meios-lances, cada uma jogada com as duas cores. As 24 partidas de verificação ficaram de fora.
+In `build/search_time/sprt_01`, the same executable played with v17, one thread and 16 MiB of hash per engine, six simultaneous games. It only varied `BoootTime`. The book provided 180 distinct lines of eight plies, each played with both colors. The 24 games of verification were left out.
 
-| BoootTime ligado | Vitórias | Empates | Derrotas | Pontos |
+| BoootTime on | Wins | Draws | Losses | Points |
 |---|---:|---:|---:|---:|
-| Brancas | 112 | 18 | 50 | 67,22% |
-| Pretas | 85 | 22 | 73 | 53,33% |
+| White | 112 | 18 | 50 | 67,22% |
+| Black | 85 | 22 | 73 | 53,33% |
 | Total | 197 | 40 | 123 | 60,28% |
 
-O pentanomial foi `[8, 9, 101, 25, 37]`, de zero a dois pontos por par. A gestão dinâmica ganhou 62 pares, empatou 101 e perdeu 17. O SPRT logístico comparou H0 de 0 Elo com H1 de +10 Elo, com erros de 5% e verificação a cada 30 pares. O LLR passou de 2,843 no quinto lote para **3,320** no sexto, acima de 2,944. A estimativa descritiva de +72,45 Elo resulta do score observado numa amostra com paragem antecipada. A magnitude pode mudar com o ritmo, a rede e o número de threads.
+The pentanomial was `[8, 9, 101, 25, 37]`, from zero to two points per pair. Dynamic management gained 62 pairs, tied 101 and lost 17. The logistic SPRT compared H0 of 0 Elo with H1 of +10 Elo, with errors of 5% and verification every 30 pairs. The LLR went from 2,843 in the fifth batch to **3,320** in the sixth, above 2,944. The descriptive estimate of +72.45 Elo results from the score observed in a sample with early stopping. The magnitude can change with the rhythm, neural network and number of threads.
 
-Conferi os oito hashes do manifesto, as opções UCI, a rede carregada, as aberturas, os lances dos PGNs e os resultados dos seis lotes. Não houve derrotas por tempo, desconexões ou falhas do motor. No lote 5, o Cute Chess assinalou `d3h7` nas partidas 33 e 34. Fairy e python-chess concordaram na legalidade e nas respostas possíveis após cada uma das 31 defesas. Todas permitem a explosão imediata do rei branco. O par valeu um ponto a cada motor. Sem ele, o LLR ainda seria 3,303. Os avisos de variante sobre `f2h4` e `f8e8` também corresponderam a lances legais em ambos os validadores.
+I checked the eight hashes of the manifest, the UCI options, the neural network loaded, the openings, the PGN moves and the results of the six batches. There were no time-losts, disconnections or engine failures. In lot 5, Cute Chess scored `d3h7` in games 33 and 34. Fairy and python-chess agreed on the legality and possible responses after each of the 31 defenses. They all allow the immediate explosion of the white king. The pair was worth a point to each engine. Without it, the LLR would still be 3.303. The variant warnings about `f2h4` and `f8e8` also corresponded to legal moves on both validators.
 
-### Distribuição do tempo no SPRT
+### Time distribution in SPRT
 
-| Meio-lance da partida | Profundidade média ligada / desligada | Saldo mediano antes de jogar, ms, ligada / desligada |
+| Half game of the match | Medium depth on/off | Median balance before playing, ms, on/off |
 |---|---:|---:|
-| 9.º, primeira decisão das brancas | 7,49 / 6,46 | 5 100 / 5 100 |
-| 9.º a 28.º | 6,97 / 6,05 | 3 261 / 4 644 |
-| 29.º a 48.º | 6,10 / 6,05 | 1 154 / 3 745 |
-| A partir do 49.º | 6,99 / 7,19 | 788 / 2 408 |
+| 9, White' first decision | 7,49 / 6,46 | 5 100 / 5 100 |
+| 9 to 28 | 6,97 / 6,05 | 3 261 / 4 644 |
+| 29th to 48th | 6,10 / 6,05 | 1 154 / 3 745 |
+| From 49 | 6,99 / 7,19 | 788 / 2 408 |
 
-Usei o saldo do lado a jogar no comando `go` e a última profundidade publicada antes de `bestmove`. Das 25 833 decisões, uma não publicou profundidade e só entrou no cálculo do saldo. A primeira linha é um subconjunto da segunda. As primeiras decisões partem de posições iguais. Nas fases seguintes as partidas já podem divergir, pelo que a comparação descreve o uso do relógio sem isolar a causa das vitórias.
+I used the balance on the side to play in the `go` command and the last depth published before `bestmove`. Of the 25 833 decisions, one did not publish depth and only entered the balance calculation. The first line is a subset of the second. The first decisions are based on equal positions. In the following phases the games can already diverge, so the comparison describes the use of the clock without isolating the cause of the wins.
 
-## Orçamentos da partida
+## Starting budgets
 
-O [cálculo original](uUci.pas#L296) foi transportado para [uAtomicClock.pas](uAtomicClock.pas). A opção UCI `BoootTime` só atua quando há relógio para o lado a jogar. As divisões são inteiras, em milissegundos. T é o tempo restante, I o incremento e N o número de lances até ao controlo.
+The [original calculation](uUci.pas#L296) has been transported to [uAtomicClock.pas](uAtomicClock.pas). The UCI `BoootTime` option only acts when there is clock to the side playing. The divisions are whole, in milliseconds. T is the remaining time, I increment and N the number of moves to control.
 
-| Condição | Orçamento normal | Máximo antes dos limites |
+| Condition | Normal budget | Maximum before limits |
 |---|---|---|
-| N positivo | T/N, ou T/2 se N = 1. Acresce metade do orçamento na primeira metade do controlo | T/4 se T > 1 000 e N > 1, senão o normal |
-| Sem N, com incremento | T/15 + I/2 | T/4 se T > 1 000, senão o normal |
-| Sem N nem incremento | T/30 | Dobro do normal se T > 2 000, senão o normal |
+| N positive | T/N, or T/2 if N = 1. Plus half the budget in the first half of control | T/4 if T > 1 000 and N > 1, if not normal |
+| No N, with increment | T/15 + I/2 | T/4 if T > 1 000, if not normal |
+| No N and no increment | T/30 | Double normal if T > 2 000, if not normal |
 
-O maior N observado desde `ucinewgame` define a duração de referência do controlo. O Atomic guarda esse máximo por cor. Como no Booot, `movestogo` tem prioridade sobre o incremento. O máximo nunca fica abaixo do orçamento normal.
+The largest N observed since `ucinewgame` defines the reference duration of the control. Atomic saves this maximum by color. As in Booot, `movestogo` has priority over the increment. Maximum is never below the normal budget.
 
-Para comunicação e escalonamento, limitei ambos os prazos ao tempo disponível depois de reservar o menor de 20 ms e 10% de T. O mínimo operacional é 1 ms, mesmo com relógio a zero. Esse limite não garante que o processo responda em 1 ms, sobretudo durante a alocação da TT. O incremento futuro não permite ultrapassar o saldo atual.
+For communication and scheduling, I limited both deadlines to the time available after booking the less than 20 ms and 10% of T. The minimum operational is 1 ms, even with clock zero. This limit does not guarantee that the process responds in 1 ms, especially during TT allocation. The future increase does not allow to exceed the current balance.
 
-## Decisões durante a pesquisa
+## Decisions during search
 
-- [Iterate](uSearch.pas#L343) e [RootSearch](uSearch.pas#L553) concedem tempo adicional para resolver uma falha da janela de aspiração ou confirmar um novo candidato na raiz. O Atomic aplica os mesmos sinais na pesquisa de uma thread. Os prazos contam sempre desde o início do comando `go`.
-- Depois de uma iteração completa, a mudança de melhor lance autoriza o máximo. O primeiro lance conta como mudança. Um lance estável devolve o relógio ao orçamento normal. Se os dois prazos forem distintos e já tiver passado mais de 70% do normal, a pesquisa termina antes de iniciar outra profundidade.
-- A pesquisa paralela do Atomic divide a raiz sem janela de aspiração. A partir da profundidade 6, o coordenador compara a nova avaliação do melhor lance anterior com a última avaliação completa. Uma oscilação de pelo menos 10 pontos, a meia largura inicial da janela do Booot, permite usar o máximo antes de iniciar os grupos. Só o coordenador altera o prazo e fá-lo fora da execução das tarefas paralelas.
-- `movetime` usa o prazo fixo pedido. `infinite` ignora o relógio. Os limites de nós e profundidade continuam ativos quando combinados com relógio. `stop` pode interromper qualquer tentativa. A gestão dinâmica não implementa ponder.
+- [Iterate](uSearch.pas#L343) and [RootSearch](uSearch.pas#L553) provide additional time to resolve a vacuum window failure or confirm a new candidate at the root. Atomic applies the same signals in search of one thread. Time limits always count from the beginning of the `go` command.
+- After a complete iteration, the change of best move authorizes maximum. The first move counts as change. A stable move returns the clock to the normal budget. If the two deadlines are different and have already passed more than 70% of normal, the search ends before starting another depth.
+- The parallel search for Atomic divides the root without aspiration window. From depth 6, the coordinator compares the new evaluation of the previous best move with the last full assessment. An oscillation of at least 10 points, the initial half width of the Booot window, allows you to use maximum before starting groups. Only the coordinator changes the deadline and does so outside the execution of parallel tasks.
+- `movetime` uses fixed order time. `infinite` ignores the clock. Nodes and depth limits remain active when combined with clock. `stop` can interrupt any attempt. Dynamic management does not implement weighting.
 
-Com `SearchDiagnostics=true`, as linhas `clock normal`, `clock extend` e `clock iteration` indicam os dois orçamentos, a margem para comunicação, o motivo das extensões e a decisão após cada profundidade. Um valor `next 0` indica paragem pelo relógio.
+With `SearchDiagnostics=true`, the lines `clock normal`, `clock extend` and `clock iteration` indicate both budgets, margin for communication, reason for extensions and decision after each depth. A `next 0` value indicates stop by clock.
 
-## Medições com a v17
+## Measurements with v17
 
-Uma thread, 16 MiB de hash, TT fria e opções de pesquisa de referência. Os 24 casos são as aberturas 1, 26, 51 e assim sucessivamente até 576 de `build/search_blast/lichess-604.pgn`. Depois dos oito meios-lances de livro, repeti `go wtime 5100 btime 5100 winc 100 binc 100` em seis pares alternados após aquecimento, sem diagnóstico.
+A thread, 16 MiB of hash, cold TT and reference search options. The 24 cases are openings 1, 26, 51 and so on up to 576 of `build/search_blast/lichess-604.pgn`. After the eight book plies, I repeated `go wtime 5100 btime 5100 winc 100 binc 100` in six alternate pairs after heating, without diagnosis.
 
-| Primeiro lance fora do livro | Referência | BoootTime |
+| First move out of book | Reference | BoootTime |
 |---|---:|---:|
-| Orçamento normal | 220 ms | 390 ms |
-| Máximo | 220 ms | 1 275 ms |
-| Tempo médio por lance | 220,12 ms | 615,32 ms |
-| Profundidade média concluída | 6,83 | 7,79 |
+| Normal budget | 220 ms | 390 ms |
+| Maximum | 220 ms | 1 275 ms |
+| Average time per move | 220,12 ms | 615.32 ms |
+| Medium depth complete | 6,83 | 7,79 |
 
-São medianas das médias de cada execução. A latência inclui a comunicação UCI. Em 89 das 144 pesquisas medidas com a opção ativa, o tempo observado superou 390 ms. O maior tempo observado foi de 1 275,16 ms. A maior profundidade reflete uma distribuição diferente do tempo de partida.
+They are medians of the averages of each execution. The latency includes UCI communication. In 89 of the 144 searches measured with the active option, the observed time exceeded 390 ms. The longest time observed was 1 275.16 ms. The greater depth reflects a different distribution of the starting time.
 
-### Partidas de verificação
+### Verification departures
 
-Cute Chess, duas partidas em simultâneo, quatro aberturas reservadas com cores trocadas em cada controlo. Validei as opções UCI, a rede, as aberturas, a legalidade no python-chess e os resultados contra os logs. Nenhum caso precisou de revisão adicional pelo Fairy.
+Cute Chess, two games simultaneously, four reserved openings with colors exchanged at each control. I validated the UCI options, neural network, openings, legality in python-chess and results against logs. No case required further review by Fairy.
 
-| Controlo | Vitórias de BoootTime | Empates | Derrotas | Perdas por tempo, ambos os lados |
+| Control | BoootTime Wins | Draws | Losses | Losses by time, both sides |
 |---|---:|---:|---:|---:|
 | 5+0.1 | 5 | 0 | 3 | 0 |
 | 1+0.02 | 5 | 0 | 3 | 0 |
 | 1+0 | 3 | 0 | 5 | 0 |
 
-Em 5+0.1, a partir do 49.º meio-lance, houve 67 decisões por configuração. A mediana do saldo no início da decisão foi de 833 ms com a opção ligada e 2 768 ms com ela desligada. As profundidades médias foram 6,52 e 6,93, respetivamente. As partidas já seguiam linhas diferentes. Esta observação justifica medir o efeito ao longo da partida num teste maior.
+In 5+0.1, from the 49th ply, there were 67 decisions per configuration. The median balance at the beginning of the decision was 833 ms with the option on and 2 768 ms with it off. The mean depths were 6.52 and 6.93, respectively. The games already followed different lines. This observation justifies measuring the effect during the match in a larger test.
 
-## Regressões e reprodução
+## Regressions and reproduction
 
-Depois de ativar a opção por defeito passaram 27 programas Pascal e 62 testes Python do repositório do motor, incluindo a verificação do orçamento inicial sem enviar `setoption` e a recuperação do prazo fixo. O bench manteve 197 326 nós. Passaram ainda quatro testes do modelo pentanomial e o cálculo independente de alta precisão reproduziu o LLR de cada lote.
+After activating the default option passed 27 Pascal programs and 62 Python tests from the engine repository, including checking the initial budget without sending `setoption` and recovery from the fixed deadline. The benth kept 197 326 nodes. They also passed four tests of the pentanomial model and the high precision independent calculation reproduced the LLR of each batch.
 
-### Verificações anteriores ao SPRT
+### Checks prior to SPRT
 
-Passaram 27 programas Pascal e 68 testes Python em Win64. O perft inicial manteve 197 326 nós. Com a opção desligada, as 24 posições gerais reproduziram a versão anterior à profundidade 5. Com relógio amplo e profundidade 6, os modos ligado e desligado coincidiram nos nós, scores, lances e variantes de todas as iterações. Nesse ensaio observei 42 extensões por nova candidatura na raiz, 10 por falha abaixo da janela e 3 por falha acima.
+They passed 27 Pascal programs and 68 Python tests in Win64. The initial perft maintained 197 326 nodes. With the option turned off, the 24 general positions reproduced the version before depth 5. With wide clock and depth 6, the modes on and off coincided in the nodes, scores, moves and variants of all iterations. In this essay I observed 42 extensions per new application at the root, 10 for failure below the window and 3 for failure above.
 
-O diretório local `build/search_time` contém `clock`, `decisions.json`, `game_clocks.json`, `equivalence_d5` e os logs e PGNs de `smoke`, `increment` e `sudden`. O script de SPRT anterior foi preservado em `blast_sprt_before_time.py` e no checkpoint Git.
+The local directory `build/search_time` contains `clock`, `decisions.json`, `game_clocks.json`, `equivalence_d5` and the logs and PGNs of `smoke`, `increment` and `sudden`. The previous SPRT script was preserved in `blast_sprt_before_time.py` and Git checkpoint.
 
-Para repetir a verificação de oito partidas a 5+0.1 a partir da raiz do workspace, escolher uma pasta de saída nova.
+To repeat verification of eight games at 5+0.1 from the workspace root, choose a new output folder.
 
 ```powershell
 python Booot-chess-engine/tests/blast_sprt.py --option BoootTime --smoke --concurrency 2 --output build/search_time/smoke_02
 ```
 
-O confronto concluído tinha um limite de 600 pares. O script verifica o hash do executável de `release` e define explicitamente a opção de cada lado. Para uma repetição independente, usar uma pasta nova.
+The finished match had a limit of 600 pairs. The script checks the hash of the `release` executable and explicitly defines the option on each side. For an independent repetition, use a new folder.
 
 ```powershell
 python Booot-chess-engine/tests/blast_sprt.py --option BoootTime --concurrency 6 --output build/search_time/sprt_02

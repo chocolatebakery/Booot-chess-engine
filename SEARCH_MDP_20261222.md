@@ -1,51 +1,51 @@
-# Mate Distance Pruning no Booot-Atomic
+# Mate Distance Pruning on Booot-Atomic
 
-22 de dezembro de 2026. A referência é a [TT-5](SEARCH_TT5_20261222.md) no checkpoint `checkpoint/pre-mdp-20261222`, commit `a59dc33`. O executável Win64 está em `build/search_mdp/release/booot_atomic.exe`, SHA-256 `ab0c3a6138c9456afc9e3209468fbe8b2588cec3766356961be19509cf1950e9`.
+December 22, 2026. The reference is [TT-5](SEARCH_TT5_20261222.md) at checkpoint `checkpoint/pre-mdp-20261222`, commit `a59dc33`. The Win64 executable is in `build/search_mdp/release/booot_atomic.exe`, SHA-256 `ab0c3a6138c9456afc9e3209468fbe8b2588cec3766356961be19509cf1950e9`.
 
-**Decisão** — A opção UCI `MateDistancePruning` fica desligada por defeito. Reduziu bastante o trabalho em posições com mate forçado. Nas posições gerais não houve cortes até à profundidade 7. A força em partida continua por medir.
+**Decision** — The UCI `MateDistancePruning` option is turned off by default. It greatly reduced the work in positions with forced mate. In general positions there were no cuts to depth 7. The starting force remains to be measured.
 
-## Herança e adaptação
+## Inheritance and adaptation
 
-O [Booot original](uSearch.pas#L655) limita a janela da pesquisa principal em função da distância à raiz. A [versão Atomic](uAtomicSearchAdvanced.pas) segue os mesmos limites, com `ply` em meios-lances.
+[Original Booot](uSearch.pas#L655) limits the main search window as a function of the distance to the root. [Atomic version](uAtomicSearchAdvanced.pas) follows the same limits, with `ply` in plies.
 
 ```text
 alpha = max(alpha, -AtomicMateScore + ply)
 beta  = min(beta,   AtomicMateScore - ply)
-se alpha >= beta, devolver alpha
+if alpha >= beta, return alpha
 ```
 
-Uma linha que só consegue igualar ou piorar uma distância de mate já estabelecida pode deixar de justificar pesquisa adicional. A posição atual é resolvida primeiro, incluindo explosões, xeque-mate, afogamento, material insuficiente, repetição e contador de meios-lances. A poda só se aplica abaixo da raiz e com profundidade positiva. O limite de pilha continua a ter prioridade. A quiescência mantém a implementação anterior.
+A line that can only match or worsen a mate distance already established may no longer justify further search. The current position is resolved first, including explosions, checkmate, drowning, insufficient material, repetition and plies counter. Pruning only applies below the root and with positive depth. The battery limit continues to take priority. The quiescence maintains the previous implementation.
 
-A janela fechada termina antes da sondagem da TT e não grava um score nem uma continuação nesse nó. A TT inclui o modo de poda num dos bits disponíveis e mantém entradas de 32 bytes. Alterar a opção UCI aguarda o fim dos workers e invalida as tabelas persistentes. O datagen e a pesquisa de referência conservam o comportamento anterior.
+The closed window ends before the TT scan and does not record a score or a continuation in that node. TT includes pruning mode in one of the available bits and maintains 32 bytes inputs. Changing the UCI option awaits the end of the workers and invalidates persistent tables. The datagen and reference search preserve the previous behavior.
 
-Com `SearchDiagnostics=true`, a linha `info string mdp enabled 0 lower ... upper ...` conta as janelas que fechariam com cada limite enquanto se continua a pesquisar. Com `enabled 1` conta os cortes efetivos. Cada tarefa tem contadores privados, agregados após a sua conclusão. Uma pesquisa sem poda pode contar vários descendentes de uma linha que a poda elimina no primeiro corte.
+With `SearchDiagnostics=true`, the `info string mdp enabled 0 lower ... upper ...` line counts the windows that would close with each limit while continuing to search. With `enabled 1` counts the effective cuts. Each task has private counters, aggregated after completion. A pruningless search can count several descendants of a line that the pruning eliminates in the first cut.
 
-## Validação tática
+## Tactical validation
 
-As [24 posições](tests/atomic_mate.fen) vêm do PGN de integração da TT-4, em `build/search_tt4/smoke/batch-0001.pgn`. Selecionei até cinco posições antes do fim de cada partida decisiva, a partir do fim do livro de oito meios-lances, removendo FEN repetidas. O nome identifica o número da partida no ficheiro e quantos meios-lances faltavam. As posições foram pesquisadas a partir da FEN, sem o histórico anterior.
+[24 positions](tests/atomic_mate.fen) comes from the TT-4 integration PGN in `build/search_tt4/smoke/batch-0001.pgn`. I selected up to five positions before the end of each decisive match, from the end of the eight-plies book, removing repeated FEN. The name identifies the start number in the file and how many plies were missing. The positions were researched from the FEN, without the previous history.
 
-A pesquisa de referência, sem TT, LMR nem quiescência, confirmou o primeiro nível em que existe mate forçado em cada posição. Os resultados incluem seis mates em +1, cinco em −1, cinco em +2, quatro em −2 e quatro em +3, segundo a convenção UCI. O teste reproduziu as linhas em `python-chess` e verificou o vencedor por explosão ou xeque-mate. Os testes Pascal exercitaram separadamente as duas fronteiras da janela, o empate antes da poda, a ausência de uma entrada artificial após o corte e a normalização de mates positivos e negativos na TT.
+The reference search, without TT, LMR or quiescence, confirmed the first level at which there is forced mate in each position. The results include six mates in +1, five in −1, five in +2, four in −2 and four in +3, according to the UCI convention. The test reproduced the lines in `python-chess` and verified the winner by blast or checkmate. The Pascal tests exercised separately the two boundaries of the window, the draw before pruning, the absence of an artificial entry after cutting and the normalization of positive and negative mattes in TT.
 
-Com a opção desligada, o diagnóstico contou 28 669 janelas que fechariam pelo limite inferior e 10 516 pelo superior na amostra tática a profundidade 5. Com a opção ligada, houve 14 225 cortes pelo inferior e nenhum pelo superior. As duas versões coincidiram nos 24 scores, melhores lances e variantes principais finais. Em 20 posições diminuíram os nós.
+With the option turned off, the diagnosis counted 28 669 windows that would close by the lower limit and 10 516 by the upper in the tactical sample depth 5. With the option on, there were 14 225 cuts to the lower and none to the upper. The two versions coincided in the 24 scores, best moves and final main variants. In 20 positions, the nodes decreased.
 
-## Medições locais
+## Local measurements
 
-FPC 3.2.2 em Win64, v17, uma thread, 16 MiB de hash direto, TT fria a cada pesquisa e opções de pesquisa habituais. Usei o mesmo executável para os dois modos. Cada condição teve um par de aquecimento com diagnóstico e seis pares alternados sem diagnóstico. Os tempos são medianas das somas de 24 pesquisas entre `go` e `bestmove`. A variação temporal é a mediana das diferenças percentuais de cada par.
+FPC 3.2.2 in Win64, v17, one thread, 16 MiB of direct hash, cold TT with each usual search and search options. I used the same executable for both modes. Each condition had a pair of heating with diagnosis and six pairs alternated without diagnosis. The times are median of the sum of 24 searches between `go` and `bestmove`. The temporal variation is the median of the percentage differences of each pair.
 
-| Conjunto e limite | Tempo desligada | Tempo ligada | Variação | Resultado |
+| Set and limit | Time off | Time on | Difference | Result |
 |---|---:|---:|---:|---|
-| Geral, profundidade 6 | 2 143 ms | 2 125 ms | −0,51% | 1 436 750 nós em ambos |
-| Mates, profundidade 5 | 852 ms | 281 ms | −67,06% | 577 843 → 143 476 nós, −75,17% |
-| Geral, 30 000 nós | 1 042 ms | 1 055 ms | +1,23% | Mesmas iterações concluídas, profundidade média 5,375 |
-| Geral, 50 ms | 1 203 ms | 1 203 ms | −0,01% | Quatro escolhas diferentes em 144 pares de pesquisas |
+| General, depth 6 | 2 143 ms | 2 125 ms | −0,51% | 1 436 750 nodes in both |
+| Mates, depth 5 | 852 ms | 281 ms | −67,06% | 577 843 → 143 476 nodes, − 75.17% |
+| General, 30 000 nodes | 1 042 ms | 1 055 ms | +1,23% | Same iterations completed, average depth 5.375 |
+| General, 50 ms | 1 203 ms | 1 203 ms | −0,01% | Four different choices in 144 search pairs |
 
-As diferenças a 50 ms ocorreram em `illegal_ep` e `game_8_ply_16`. Os dois modos concluíram profundidades diferentes. Todas as iterações concluídas em comum coincidiram nos nós, scores, lances e PV. A amostra de mates concentra situações favoráveis a esta poda. A redução de 75,17% aplica-se apenas a esse conjunto e profundidade.
+Differences at 50 ms occurred in `illegal_ep` and `game_8_ply_16`. The two modes concluded different depths. All the iterations completed in common coincided in nodes, scores, moves and PV. The sample of mates concentrates favorable situations to this pruning. The 75.17% reduction applies only to this set and depth.
 
-Passaram 26 programas Pascal e 45 testes Python. O perft inicial manteve 197 326 nós. Com a opção desligada, a comparação com a TT-5 reproduziu as 24 pesquisas a profundidade 5. A verificação instrumentada da TT também passou. O ambiente disponível permitiu validar Win64.
+They've passed 26 Pascal and 45 Python tests. The initial perft maintained 197 326 nodes. With the option turned off, comparison with TT-5 reproduced the 24 searches at depth 5. The instrumented TT check has also passed. The available environment allowed you to validate Win64.
 
-## Reprodução
+## Reproduction
 
-Os resultados ficam em `build/search_mdp`. O ficheiro `shadow.json` contém a observação inicial a profundidade 7. A pasta `paired` guarda os pares medidos e o aquecimento com diagnóstico. Para repetir os testes na raiz do workspace, escolher uma pasta de saída nova.
+The results are in `build/search_mdp`. The `shadow.json` file contains the initial observation at depth 7. The `paired` folder stores the measured pairs and heating with diagnosis. To repeat tests at the workspace root, choose a new output folder.
 
 ```powershell
 $p = 'Booot-chess-engine/tests'

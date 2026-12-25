@@ -1,64 +1,64 @@
-# SEE para Atomic
+# SEE for Atomic
 
-22 de dezembro de 2026. A [referência anterior](SEARCH_FP_20261222.md) fica em `checkpoint/pre-atomic-see-20261222`, commit `3782fb2`. Executável Win64 verificado em `build/search_see/verified/booot_atomic.exe`, SHA-256 `fbc0357e1f459d9b0608fff3c5244dff13a25b0441bfec884ea888004ee742d5`.
+December 22, 2026. [previous reference](SEARCH_FP_20261222.md) is in `checkpoint/pre-atomic-see-20261222`, commit `3782fb2`. Win64 Executable checked in `build/search_see/verified/booot_atomic.exe`, SHA-256 `fbc0357e1f459d9b0608fff3c5244dff13a25b0441bfec884ea888004ee742d5`.
 
-**Decisão — usar o cálculo por bitboards para a ordenação e manter a quiescência sem poda por SEE.** A nova implementação reproduziu a árvore pesquisada pela versão anterior. A auditoria encontrou sacrifícios de material que dão mate.
+**Decision — use the bitboard calculation for sorting and maintaining the quiescence without pruning by SEE.** The new implementation reproduced the tree researched by the previous version. The audit found material sacrifices that give mate.
 
-## Comparação das cinco cópias locais
+## Comparison of the five local copies
 
-| Motor e código consultado | Tratamento da explosão e dos lances tranquilos |
+| Engine and code consulted | Treatment of explosion and quiet moves |
 |---|---|
-| Fairy-Stockfish, `src/position.cpp`, `blast_see` e `see_ge` | Combina origem, destino e vizinhos não peões. Para um lance tranquilo usa o atacante de menor custo no destino. Um atacante já incluído na explosão tem custo adicional zero. |
-| Stormphrax-atomic, `src/see.h`, `gain` e `gain_atomic` | Soma vítimas por cor, trata o peão de en passant explicitamente e testa os reis. Na cópia local a soma do mínimo para lances tranquilos está dentro do ciclo de atacantes, podendo somar várias vezes. |
-| MULTIVARIANT-STOCKFISH, `src/position.cpp`, `see<ATOMIC_VARIANT>` | Usa a componente de meio-jogo da tabela peça/casa. Para lances tranquilos testa os atacantes adversários do destino contra o limiar. Exclui origem e atacante da soma colateral. |
-| ATOMKRAFT, `position.cpp`, `Position::see` | A secção Atomic soma a diferença inicial e os vizinhos não peões. O ramo de destino vazio devolve zero, incluindo en passant. |
-| Atomic-Stockfish-main, `src/position.cpp`, `Position::see_ge` | Usa o atacante de menor custo fora do rei, considera a possibilidade de recusar uma captura e distingue as explosões de ambos os reis. O teste inicial trata lances de tipo especial como zero contra o limiar. |
+| Fairy-Stockfish, `src/position.cpp`, `blast_see` and `see_ge` | Matches origin, destination and neighbors not pawns. For a quiet play uses the less expensive attacker in the destination. An attacker already included in the explosion has additional cost zero. |
+| Stormphrax-atomic, `src/see.h`, `gain` and `gain_atomic` | Adds victims by color, treats the pawn of en passant explicitly and tests the kings. In the local copy the sum of the minimum for quiet moves is within the cycle of attackers, and can add several times. |
+| MULTIVARIANT-STOCKFISH, `src/position.cpp`, `see<ATOMIC_VARIANT>` | Uses the half-game component of the piece/house table. For quiet moves tests the opponent attackers of fate against the threshold. Deletes origin and attacker from the collateral sum. |
+| ATOMKRAFT, `position.cpp`, `Position::see` | The Atomic section sums up the initial difference and the non-peons neighbors. The empty destination branch returns zero, including en passant. |
+| Atomic-Stockfish-main, `src/position.cpp`, `Position::see_ge` | Uses the less expensive attacker outside the king, considers the possibility of refusing a capture and distinguishes the explosions of both kings. The initial test treats moves of a special type as zero against the threshold. |
 
-O SEE em [Pascal](uAtomicSee.pas) mantém a escala anterior de 100/300/300/500/900 e a igualdade material em zero. Alguns dos motores aplicam uma penalização de uma unidade para desempatar capturas. Mudar esse limiar ou os valores das peças alteraria a ordenação e exigiria uma experiência independente.
+The SEE on [Pascal](uAtomicSee.pas) maintains the previous scale of 100/300/300/500/900 and the material equality at zero. Some of the engines apply a penalty of a unit to draw catch. Changing this threshold or the values of the pieces would alter the sorting and require an independent experience.
 
-## Cálculo e limites
+## Calculation and limits
 
-1. `AtomicCaptureGain` cria uma máscara com a origem, a vítima e os vizinhos ocupados por não peões. A união evita contar duas vezes um atacante adjacente. No en passant o centro é o destino vazio e a vítima está atrás dele. Uma promoção com captura consome o peão. A explosão do rei próprio tem prioridade sobre a do adversário em entradas pseudolegais.
-2. `AtomicStaticExchange` faz o lance tranquilo e enumera apenas os centros capazes de remover a peça movida ou a torre do roque. Para cada atacante verifica a segurança do rei com a ocupação após a explosão. Um atacante cravado pode ganhar imediatamente se destruir apenas o rei adversário. O adversário pode recusar a captura. O resultado mede a troca local, sem avaliar ameaças noutras zonas.
-3. `AtomicCaptureTactic` distingue explosão do rei, mate, empate, xeque, ameaça imediata de explosão e nova linha de ataque. `AtomicCaptureOpensLine` compara os raios dos bispos, torres e damas sobreviventes contra alvos adversários que também sobreviveram. Uma nova linha é um aviso geométrico. Não demonstra que uma continuação seja legal ou forçada.
+1. `AtomicCaptureGain` creates a mask with the origin, victim and neighbors occupied by non-peons. The union avoids counting an adjacent attacker twice. No en passant the center is empty fate and the victim is after him. A promotion with capture consumes the pawn. The explosion of the king himself takes priority over that of the opponent in pseudolegal entries.
+2. `AtomicStaticExchange` makes the move quiet and enumerates only the centers capable of removing the moved piece or tower from the rock. For each attacker check the safety of the king with the occupation after the explosion. An attacker can win immediately if he destroys only the opposing king. The opponent may refuse capture. The result measures local exchange, without assessing threats in other areas.
+3. `AtomicCaptureTactic` distinguishes the king's explosion, mate, draw, sheik, immediate threat of explosion and new line of attack. `AtomicCaptureOpensLine` compares the rays of the bishops, rooks and surviving queens against opposing targets who also survived. A new line is a geometric warning. It does not show that a continuation is legal or forced.
 
-O terceiro passo é opcional e usado na auditoria. Faz e desfaz a captura para consultar as regras do próprio motor, incluindo finais e evasões. O executável de jogo usa apenas o cálculo de troca para ordenar. Não há alteração ao `GoodSee` clássico, à NNUE, aos pesos de ordenação ou às opções UCI.
+The third step is optional and used in the audit. It does and undoes the capture to consult the engine's own rules, including endgames and evasions. The game executable uses only the exchange calculation to sort. There is no change to the classic `GoodSee`, NNUE, ordering weights or UCI options.
 
-## Um sacrifício que dá mate
+## A Sacrifice That Gives Mate
 
 ```text
 8/1p1k2pp/2pPb3/p1K5/3n4/4b1P1/PPP2N1P/R5R1 b - - 1 24
 ```
 
-As pretas jogam `d4c2` (`Nxc2#`). Perdem o cavalo pelo peão, com SEE material de −200. A saída do cavalo de d4 abre a diagonal e3–d4–c5 para o bispo preto. O rei branco sobrevive à explosão, mas fica em xeque sem defesa. O python-chess confirmou o mate. Uma segunda posição de teste permite `f3d4` e distingue o mesmo sacrifício com xeque de um mate.
+Black play `d4c2` (`Nxc2#`). They lose the horse by pawn, with SEE material of −200. The exit of the d4 horse opens the diagonal e3–d4–c5 to the black bishop. The white king survives the explosion, but remains in undefended check. Python-chess confirmed the mate. A second test position allows `f3d4` and distinguishes the same sacrifice with check from a mate.
 
-## Auditoria da quiescência
+## Quiescence audit
 
-A [ferramenta](tests/atomic_see_profile.py) instrumenta uma cópia local com [contadores Pascal](tests/uAtomicSeeProfile.pas), uma thread e TT de 16 MiB. Confere a sequência das iterações, nós, variantes e melhor lance contra o executável normal. Conta capturas pesquisadas, incluindo repetições entre iterações e janelas. Os scores em janela estreita podem ser limites.
+The [tool](tests/atomic_see_profile.py) provides a local copy with [Pascal counters](tests/uAtomicSeeProfile.pas), a 16 MiB thread and TT. Checks the sequence of iterations, nodes, variants and best move against the normal executable. Counts researched catches, including repetitions between iterations and windows. The narrow window scores can be limits.
 
-| Capturas com SEE negativo | Ocorrências | Melhoraram alfa | Atingiram beta | Melhoraram alfa com score de mate |
+| Captures with negative SEE | Events | They improved alpha | They hit beta | They've improved alpha with mate score |
 |---|---:|---:|---:|---:|
-| 24 posições gerais, profundidade 6 | 158 502 | 828 | 795 | 0 |
-| 24 posições de mate, profundidade 5 | 27 720 | 419 | 419 | 10 |
+| 24 general positions, depth 6 | 158 502 | 828 | 795 | 0 |
+| 24 matt positions, depth 5 | 27 720 | 419 | 419 | 10 |
 
-Os grupos são exclusivos. Primeiro separam-se evasões, defesas, lance da TT, promoções, en passant, reis adjacentes e explosões imediatas disponíveis. Depois aplica-se a classificação tática. Os dez resultados de mate foram oito finais imediatos e duas continuações forçadas por xeque ou ameaça. São ocorrências na árvore, sem inferência sobre o número de partidas ou de mates distintos.
+The groups are exclusive. First we separate evasions, defenses, TT play, promotions, en passant, adjacent kings and immediate explosions available. Then the tactical classification applies. The ten mate results were eight immediate endgames and two continuations forced by check or threat. They are occurrences in the tree, without inference on the number of different games or mates.
 
-Na série geral, 25 das 13 688 capturas negativas classificadas como abertura de linha melhoraram alfa. Mesmo depois de todas as exclusões, 350 das 131 208 restantes melhoraram alfa e 341 atingiram beta. Na série de mate ainda houve seis melhorias de alfa no grupo restante. Uma futura experiência de delta pruning terá de medir o risco com a avaliação estática, a margem e a janela reais.
+In the general series, 25 out of 13 688 negative catches classified as line opening improved alpha. Even after all exclusions, 350 of the remaining 131 208 improved alpha and 341 reached beta. In the mate series there were still six alpha improvements in the remaining group. A future delta pruning experience will have to measure the risk with actual static assessment, margin and window.
 
-## Validação e custo
+## Validation and cost
 
-O [teste diferencial Pascal](tests/test_atomic_exchange.pas) verificou 78 082 lances, incluindo 6 746 capturas e 1 096 aberturas de linha. Compara o ganho com o material real após executar os lances, enumera todas as respostas legais para lances tranquilos e verifica a restauração integral do tabuleiro. Passaram 27 programas Pascal e 61 testes Python, incluindo a comparação independente com python-chess. O perft inicial manteve 197 326 nós.
+The [Pascal differential test](tests/test_atomic_exchange.pas) checked 78 082 moves, including 6 746 catches and 1 096 line openings. Compares the gain with the actual material after executing the moves, lists all legal responses to quiet moves and checks the full restoration of the board. They passed 27 Pascal programs and 61 Python tests, including independent comparison with python-chess. The initial perft maintained 197 326 nodes.
 
-Com a v17, uma thread, TT fria de 16 MiB e diagnósticos desligados, fiz seis pares alternados após aquecimento. Cada par reproduziu exatamente as iterações, nós, scores, lances e variantes principais. A variação de tempo é a mediana das diferenças relativas emparelhadas.
+With v17, one thread, 16 MiB cold TT and diagnostics off, I made six alternate pairs after heating. Each pair played exactly the iterations, nodes, scores, moves and main variants. The time variation is the median of paired relative differences.
 
-| Série | Tempo mediano anterior | Tempo mediano novo | Variação |
+| Series | Median time prior | New median time | Difference |
 |---|---:|---:|---:|
-| Gerais, profundidade 6 | 1 978 ms | 1 861 ms | −5,77% |
-| Mates, profundidade 5 | 785 ms | 771 ms | −1,59% |
+| General, depth 6 | 1 978 ms | 1 861 ms | −5,77% |
+| Mates, depth 5 | 785 ms | 771 ms | −1,59% |
 
-Sem estimativa de Elo. A pasta local `build/search_see/paired` guarda as medições com o binário de SHA-256 indicado acima. A pasta `tactics` contém o relatório de auditoria, com exemplos de FEN, avaliação da captura, janela e sequência UCI por grupo.
+No Elo Estimate. The local `build/search_see/paired` folder stores measurements with the SHA-256 binary specified above. The `tactics` folder contains the audit report, with examples of FEN, capture evaluation, window and UCI sequence per group.
 
-Para repetir a auditoria no Windows a partir da raiz do workspace, escolher um diretório de saída novo.
+To repeat the audit on Windows from the root of workspace, choose a new output directory.
 
 ```powershell
 python Booot-chess-engine/tests/atomic_see_profile.py build/search_see/verified/booot_atomic.exe build/search_see/repeat_01

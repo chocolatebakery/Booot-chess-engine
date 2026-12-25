@@ -1,42 +1,42 @@
-# Partilha de scores nos últimos dois plies
+# Score sharing in the last two plies
 
-24 de dezembro de 2026. **Manter a divisão da raiz por defeito.** A opção experimental `BoootSharedTT` reduziu o tempo do [BoootSMP](SEARCH_SMP_20261224.md) em 31,5% a D8. A divisão atual da raiz ainda chegou a essa profundidade em menos tempo. A força em partidas continua por medir.
+December 24, 2026. **Maintain root split by default.** The experimental option `BoootSharedTT` reduced the time of [BoootSMP](SEARCH_SMP_20261224.md) by 31.5% to D8. The current root division has reached this depth in less time. The strength in games remains unmeasured.
 
-## Resultados com a Gen01 v00
+## Results with Gen01 v00
 
-| Pesquisa com seis threads | D7 | D8 | Nós a D8 | Profundidade média em 150 ms |
+| Six thread search | D7 | D8 | Nodes to D8 | Average depth at 150 ms |
 |---|---:|---:|---:|---:|
-| Divisão da raiz | 2,566 s | 7,197 s | 10 201 386 | 7,30 |
-| BoootSMP | 4,695 s | 14,431 s | 48 931 094 | 6,85 |
-| BoootSMP com BoootSharedTT | 2,916 s | 9,889 s | 33 137 172 | 7,26 |
+| Root division | 2.566 s | 7.197 s | 10 201 386 | 7,30 |
+| BoootSMP | 4.695 s | 14.431 s | 48 931 094 | 6,85 |
+| BoootSMP with BoootSharedTT | 2,916 s | 9,889 s | 33 137 172 | 7,26 |
 
-O [ensaio](tests/atomic_smp_probe.py) usou 23 posições gerais, excluindo `game_44` por paragem antecipada de mate, 16 MiB de Hash, `PersistentTT=false` e `BoootProbCut=off`. Após aquecimento, executámos duas rondas em ordem inversa sem diagnósticos. Os tempos são a mediana das somas por ronda de `go` a `bestmove`. A média com relógio inclui as 46 pesquisas por modo. Os nós incluem trabalho interrompido e provêm de uma terceira passagem com diagnósticos.
+The [test](tests/atomic_smp_probe.py) used 23 general positions, excluding `game_44` by early mate stop, 16 MiB of Hash, `PersistentTT=false` and `BoootProbCut=off`. After heating, we performed two rounds in reverse order without diagnosis. Times are the median of sums per round from `go` to `bestmove`. The clock average includes 46 mode searches. Nodes include interrupted work and come from a third passage with diagnoses.
 
-Registámos 600 878 cortes externos em 2 093 588 consultas a D7 e 1 552 790 em 7 564 712 consultas a D8. Com 150 ms, a diferença média entre a divisão atual e a nova opção foi de apenas 0,04 plies. As duas rondas e esta amostra pequena não permitem concluir que os modos tenham força equivalente. Não iniciámos um SPRT.
+We registered 600 878 external cuts in 2 093 588 consultations with D7 and 1 552 790 in 7 564 712 consultations with D8. With 150 ms, the mean difference between the current division and the new option was only 0.04 plies. The two rounds and this small sample do not allow to conclude that the modes have equivalent force. We didn't start a SPRT.
 
-## Implementação
+## Implementation
 
-O Booot original usa uma TT global. A [auditoria](SEARCH_SMP_TT_AUDIT_20261224.md) encontrou desacordos a partir de três plies restantes. Por isso preservámos as tabelas privadas e acrescentámos uma tabela comum de scores limitada a um ou dois plies. A opção depende de `BoootSMP=true`, pesquisa Atomic avançada, rede carregada e pelo menos dois trabalhadores. As correções de avaliação ativas desabilitam a partilha porque cada trabalhador aprende as suas.
+The original Booot uses a global TT. The [audit](SEARCH_SMP_TT_AUDIT_20261224.md) found disagreements from three remaining plies. So we preserved the private tables and added a common score table limited to one or two plies. The option depends on `BoootSMP=true`, advanced Atomic search, charged neural network and at least two workers. Active evaluation corrections disable sharing because each worker learns their own.
 
-Em [uAtomicSearchAdvanced](uAtomicSearchAdvanced.pas), a posição tem de passar pelos testes de resultado terminal e pela consulta privada antes de poder usar um score externo. Só aceitamos janelas nulas, profundidade exatamente igual, autor diferente, chave completa, rede, histórico de repetição e restantes condições de `CompatibleScore`, incluindo o mesmo relógio de meios-lances abaixo de 90. A publicação rejeita scores na banda de mate de qualquer sinal. Um limite inferior tem de alcançar beta e um superior tem de ficar em alfa ou abaixo. As verificações isoladas de null move, singular e ProbCut continuam sem acesso à tabela comum.
+In [uAtomicSearchAdvanced](uAtomicSearchAdvanced.pas), the position has to pass the terminal result tests and private consultation before you can use an external score. We only accept null windows, exactly the same depth, different author, complete key, neural network, repeat history and other `CompatibleScore` conditions, including the same plies watch below 90. The publication rejects scores in the mate band of any sign. A lower limit has to reach beta and a higher limit has to stay alpha or below. Isolated checks of null move, singular and ProbCut continue without access to the common table.
 
-A entrada ocupa 32 bytes. O campo de lance identifica o autor na cópia partilhada. A ordenação continua a usar as sugestões de lances separadas. A leitura e a escrita protegem o registo completo com um de 256 bloqueios. Se o bloqueio estiver ocupado, a consulta falha ou a escrita é omitida imediatamente.
+The input takes 32 bytes. The move field identifies the author in the shared copy. Sorting continues to use the suggestions of separate moves. Reading and writing protect the complete record with one of 256 blocks. If the lock is busy, the query fails or the writing is omitted immediately.
 
-O [coordenador](uAtomicUci.pas) reserva um oitavo do orçamento de Hash para a parte comum. As capacidades são arredondadas para baixo a potências de dois. Com seis trabalhadores e 16 MiB, a versão experimental usou 12 MiB privados e 2 MiB partilhados. Quando só houve cinco trabalhadores, usou 10 MiB privados e 2 MiB partilhados. O limite é o mesmo nos três modos. As capacidades efetivas podem variar. Os metadados de sincronização e as sugestões de lances ficam fora do orçamento das entradas, como no BoootSMP anterior.
+[coordinator](uAtomicUci.pas) reserves an eighth of Hash's budget for the common part. Capabilities are rounded down to two powers. With six workers and 16 MiB, the experimental version used 12 private MiB and 2 shared MiB. When there were only five workers, he used 10 private MiB and 2 shared MiB. The limit is the same in all three ways. Effective capabilities may vary. Synchronization metadata and play suggestions are out of the budget of entries, as in the previous BoootSMP.
 
-A tabela partilhada nasce em cada `go` e é libertada depois da junção dos auxiliares, mesmo com `PersistentTT=true`. A linha `info string sharedtt` mostra os bytes privados e comuns, consultas, escritas e cortes.
+The shared table is born in each `go` and is released after the auxiliaries join, even with `PersistentTT=true`. The `info string sharedtt` line shows the private and common bytes, queries, writing and cuts.
 
-## Verificação
+## Verification
 
-As avaliações finais coincidiram entre uma thread, divisão da raiz e partilha nas 24 posições táticas a D5 e nas oito posições gerais a D6 sem LMR. Na passagem de diagnóstico das 23 posições gerais com LMR, houve quatro diferenças de lance a D7 e três a D8 entre divisão da raiz e partilha. Repetimos esses sete casos sem LMR e os três modos coincidiram no lance e no score. Isto não garante equivalência geral de uma pesquisa seletiva.
+The final evaluations coincided between one thread, root division and sharing in the 24 tactical positions to D5 and in the eight general positions to D6 without LMR. In the diagnostic passage of the 23 general positions with LMR, there were four D7 and three to D8 play differences between root division and sharing. We repeated these seven cases without LMR and the three modes coincided in the move and score. This does not guarantee general equivalence of a selective search.
 
-Passaram 55 testes Python, incluindo a [nova opção](tests/test_shared_tt.py) e a auditoria anterior, e cinco programas de teste Pascal. O [teste de colisões](tests/test_shared_tt.pas) força uma única entrada e verifica também janelas, profundidade, autoria, rede, mates, histórico e regra dos 50 lances. O bench manteve 197 326 nós. Validação local em Windows x64 com FPC 3.2.2.
+They passed 55 Python tests, including [new option](tests/test_shared_tt.py) and the previous audit, and five Pascal test programs. The [collision test](tests/test_shared_tt.pas) forces a single input and also checks windows, depth, authorship, neural network, mates, history and rule of 50 moves. The benth kept 197 326 nodes. Local Windows x64 validation with FPC 3.2.2.
 
-## Reprodução
+## Reproduction
 
-O checkpoint `checkpoint/pre-shared-smp-20261224` aponta para `5650234`. Preservámos o executável anterior em `build/search_smp/release/booot_atomic.exe`. O candidato em `build/search_shared/candidate/booot_atomic.exe` tem SHA-256 `c7d1c6f2a5f41a202eafacc18e8508c89bf966b916d9f544a40229cd763017de`. Os manifestos e os registos estão em `build/search_shared/{d7,d8,clock150}` e os controlos em `safety.json` e `no_lmr.json` na pasta superior.
+Checkpoint `checkpoint/pre-shared-smp-20261224` points to `5650234`. We preserved the previous executable on `build/search_smp/release/booot_atomic.exe`. The candidate in `build/search_shared/candidate/booot_atomic.exe` has SHA-256 `c7d1c6f2a5f41a202eafacc18e8508c89bf966b916d9f544a40229cd763017de`. The manifests and records are in `build/search_shared/{d7,d8,clock150}` and the controls in `safety.json` and `no_lmr.json` in the upper folder.
 
-Na raiz do projeto, em CMD, escolher diretórios de saída novos.
+At the project root, in CMD, choose new output directories.
 
 ~~~cmd
 set "BOOOT_TEST_NET=%CD%\nets\gen01_v00.nnue"

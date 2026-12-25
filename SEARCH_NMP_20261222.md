@@ -1,133 +1,120 @@
-# Null Move Pruning no Booot-Atomic
+# Null Move Pruning on Booot-Atomic
 
-## Atualização de 25 de dezembro de 2026
+## Update of December 25, 2026
 
-**Ativar NullMovePruning por defeito na pesquisa UCI Atomic.** A referência
-anterior é 8016581, preservada em `checkpoint/pre-nullmove-gen01-20261225`.
-Mantêm-se os modos off e audit. O datagen conserva a sua configuração.
+**Activate NullMovePruning by default in Atomic UCI search.** The reference
+previous is 8016581, preserved in `checkpoint/pre-nullmove-gen01-20261225`. Off and audit modes are maintained. Datagen preserves its configuration.
 
-No [OpenBench #13](https://booot-bench.duckdns.org/test/13/), apenas variou
-NullMovePruning. Ambos os lados usaram a revisão 37f7cf21, Gen01 v00,
-uma thread, hash de 16 MiB, BlastWin, ReversibleTT, BoootTTMove,
-PersistentTT e GroupedTT ligados. O servidor aceitou H1 após 281 pares.
-Foram 261 vitórias, 224 derrotas e 77 empates (53,29%). O pentanomial
-[7, 24, 198, 29, 23] reproduz o LLR +2,9860 para 0 contra +20 nElo,
-acima do limite +2,9444. Estimativa descritiva de +22,91 Elo com intervalo
-de 95% de +7,16 a +38,74. Sem crashes ou derrotas por tempo reportados.
+In [OpenBench #13](https://booot-bench.duckdns.org/test/13/), it only varied NullMovePruning. Both sides used revision 37f7cf21, Gen01 v00, one thread, hash 16 MiB, BlastWin, ReversibleTT, BoootTTMove, PersistentTT and GroupedTT linked. The server accepted H1 after 281 pairs. There were 261 wins, 224 losses and 77 draws (53.29%). The pentanomial [7, 24, 198, 29, 23] reproduces the LLR +2,9860 to 0 against +20 nElo, above limit +2,9444. Descriptive estimate of +22.91 Elo with 95% range from +7.16 to +38.74. No crashes or time losses reported.
 
-O arquivo tem 574 partidas, com 287 aberturas distintas e cores invertidas.
-Todas foram reproduzidas em python-chess Atomic. Os clientes têm 214 e 360
-partidas no arquivo e 204 e 358 na contagem oficial. Os PGN não identificam
-exatamente os pares aceites. O LLR de todos os pares arquivados é +2,9855.
-Na primeira jogada após o livro, a profundidade média dos 287 pares passou
-de 7,93 para 9,16. Esta medição descreve apenas essa primeira decisão.
+The file has 574 games, with 287 distinct openings and colors reversed. They were all reproduced in Python-chess Atomic. Customers have 214 and 360 games on file and 204 and 358 on official count. PGNs do not exactly identify accepted pairs. The LLR of all archived pairs is +2.9855. In the first move after the book, the average depth of the 287 pairs went from 7.93 to 9.16. This measurement describes only that first decision.
 
-## Ensaio histórico com a v17
+## Historical trial with v17
 
-22 de dezembro de 2026. A [versão anterior](SEARCH_RFP_20261222.md) está preservada em `checkpoint/pre-nmp-20261222`, commit `077e39e`. O novo executável Win64 é `build/search_nmp/release/booot_atomic.exe`, SHA-256 `b197543efb1eefd0f4e238266e4ff1a3fa49458b7292cf64fab0cb4ca1f233da`.
+December 22, 2026. [previous version](SEARCH_RFP_20261222.md) is preserved in `checkpoint/pre-nmp-20261222`, commit `077e39e`. The new Win64 executable is `build/search_nmp/release/booot_atomic.exe`, SHA-256 `b197543efb1eefd0f4e238266e4ff1a3fa49458b7292cf64fab0cb4ca1f233da`.
 
-**Decisão após o SPRT — manter `NullMovePruning=off`.** O Booot pesquisou mais fundo no primeiro lance fora do livro, mas o ensaio com a v17 terminou inconclusivo ao atingir 600 pares. Conservamos os modos `audit` e `on` para reavaliação com uma nova rede. O datagen mantém a configuração anterior.
+**Decision after SPRT — maintain `NullMovePruning=off`.** Booot looked deeper into the first move out of the book, but the v17 essay ended inconclusive by reaching 600 pairs. We conserve the `audit` and `on` modes for re-evaluation with a new neural network. Datagen maintains the previous configuration.
 
-## Herança do Booot
+## Booot Inheritance
 
-O [Booot original](uSearch.pas#L803) testa se o lado a jogar pode ceder a vez e ainda assim atingir beta. A [adaptação em Pascal](uAtomicSearchAdvanced.pas) conserva a condição estática e a redução variável. Usamos a avaliação da NNUE do lado a jogar, sem substituir esse valor por um limite da TT.
+The [Original Booot](uSearch.pas#L803) tests if the side to play can yield the turn and still hit beta. [adaptation in Pascal](uAtomicSearchAdvanced.pas) retains the static condition and variable reduction. We use the NNUE evaluation on the side to play, without replacing this value with a TT limit.
 
 ```text
 eval >= beta
-eval >= beta - 14 * profundidade + 90
-R = 4 + profundidade div 3 + min(4, (eval - beta) div PawnValueEnd)
-profundidade reduzida = max(0, profundidade - R)
+eval >= beta - 14 * depth + 90
+R = 4 + depth div 3 + min(4, (eval - beta) div PawnValueEnd)
+reduced depth = max(0, depth - R)
 ```
 
-`PawnValueEnd` vale 100. A janela do adversário é `[-beta, -alpha]`. A profundidade zero utiliza a mesma política de quiescência da pesquisa. Um score de mate favorável após o passe fica limitado a beta. A partir da profundidade restante 12, o corte exige também uma pesquisa na posição real com o histórico verdadeiro, à profundidade reduzida e com pelo menos um meio-lance real.
+`PawnValueEnd` is worth 100. The opponent window is `[-beta, -alpha]`. Zero depth uses the same quiescence policy as the search. A favorable mate score after the pass is limited to beta. From the remaining depth 12, cutting also requires a search in real position with true history, reduced depth and at least one real ply.
 
-## Proteções em Atomic
+## Atomic Protections
 
-- Só são elegíveis nós abaixo da raiz com pelo menos três meios-lances por pesquisar, janela de um ponto, fora de xeque e fora da zona de mate. Os resultados terminais e os scores utilizáveis da TT têm prioridade.
-- Ficam excluídos reis adjacentes, explosões imediatas de qualquer lado, promoções, en passant legal e contador de meios-lances a partir de 90. Exigem-se duas peças além do rei e dos peões de cada lado e pelo menos dois lances legais. Estes filtros limitam o risco de zugzwang sem o eliminar.
-- O passe usa `MakeNullMove` e `UnMakeNullMove` do Booot. Expira o alvo en passant, troca o lado e atualiza a chave. O contador de empate conserva o valor real. O acumulador é copiado porque nenhuma peça mudou de casa. A reposição ocorre também se houver uma interrupção.
-- A pesquisa do passe começa com histórico vazio e exclui a posição fictícia da contagem de repetições. Um resultado terminal criado pelo próprio passe invalida a tentativa. Os lances reais seguintes podem repetir entre si.
-- Cada pesquisa de raiz usa um estado auxiliar privado. O passe e a confirmação não atualizam a TT, a variante principal ou as tabelas de ordenação da partida. Não há LMR nem outros passes dentro destas pesquisas. Esta restrição é mais conservadora do que a suspensão temporária por cor do original. Todos os nós contam para o orçamento e respeitam o relógio e `stop`.
-- A TT continua com 32 bytes por entrada. O tipo de limite ocupa dois bits e um bit identifica scores produzidos com a poda. Mudar o modo UCI invalida as tabelas persistentes.
+- Nodes below the root are only eligible with at least three unsearched plies, one-point window, out of check and outside the mate zone. The terminal results and usable TT scores have priority.
+- Adjacent kings, immediate explosions from anywhere, promotions, legal passant and plies counter from 90 are excluded. Two pieces are required in addition to the king and pawns on each side and at least two legal moves. These filters limit the risk of zugzwang without eliminating it.
+- The pass uses Booot `MakeNullMove` and `UnMakeNullMove`. Exhale the target en passant, switch the side and update the key. The draw counter keeps the real value. The accumulator is copied because no piece has moved home. The replacement also occurs if there is an interruption.
+- The search for the pass starts with an empty history and excludes the fictitious position of the repetition count. A terminal result created by the pass itself invalidates the attempt. The following real moves can repeat each other.
+- Each root search uses a private auxiliary state. Pass and confirmation do not update TT, the principal variation or the match sorting tables. There are no MRLs or other passes within these searches. This restriction is more conservative than temporary suspension by color of the original. All nodes count for the budget and respect the clock and `stop`.
+- TT continues with 32 bytes per input. The limit type occupies two bits and a bit identifies scores produced with pruning. Changing UCI mode invalidates persistent tables.
 
-## Auditoria dos cortes
+## Audit of cuts
 
-A opção UCI `NullMovePruning` admite `off`, `audit` e `on`. Em `audit` o motor executa a tentativa e depois pesquisa os lances reais, mesmo que o passe tenha atingido beta. Em `on` pode terminar o nó nesse ponto. Com `SearchDiagnostics=true` as linhas `info string nmp` mostram as contagens. `nmp_sample` mostra o caminho real até ao menor score observado abaixo de beta. Para comparar a árvore com o modo desligado, usar profundidade fixa e descontar `probe_nodes` do total de auditoria.
+The UCI `NullMovePruning` option admits `off`, `audit` and `on`. In `audit` the engine executes the attempt and then searches for the real moves, even if the pass has reached beta. In `on` you can finish the knot at this point. With `SearchDiagnostics=true` the `info string nmp` lines show the counts. `nmp_sample` shows the real path to the smallest score observed below beta. To compare the tree with the off mode, use fixed depth and discount `probe_nodes` from the audit total.
 
-| Conjunto de 24 posições | Tentativas | Cortes propostos e verificados | Abaixo de beta | Mates perdidos observados |
+| Set of 24 positions | Attempted | Proposed and verified cuts | Below beta | Observed lost mattes |
 |---|---:|---:|---:|---:|
-| Gerais, profundidade 6 | 6 574 | 4 121 | 36 | 0 |
-| Gerais, profundidade 7 | 15 258 | 9 936 | 80 | 0 |
-| Mates, profundidade 5 | 35 | 28 | 0 | 0 |
+| General, depth 6 | 6 574 | 4 121 | 36 | 0 |
+| General, depth 7 | 15 258 | 9 936 | 80 | 0 |
+| Mates, depth 5 | 35 | 28 | 0 | 0 |
 
-Cada divergência indica um limite que a pesquisa normal não confirmou. Uma janela de um ponto pode devolver apenas um limite. A taxa observada depende da rede e das posições. Ao ligar a poda, a árvore muda. À profundidade 6 houve 3 771 cortes efetivos e 13 190 nós de sondagem incluídos no total.
+Each divergence indicates a limit that the normal search did not confirm. A point window can return only one limit. The observed rate depends on the neural network and positions. When you turn on the pruning, the tree changes. At depth 6 there were 3 771 effective cuts and 13 190 polling nodes included in the total.
 
-## Custo e decisões
+## Cost and decisions
 
-Rede v17 `04B2F8D9`, uma thread, TT fria de 16 MiB. Cada ensaio teve aquecimento com diagnóstico e seis pares cronometrados sem diagnóstico, alternando a ordem. Os tempos são medianas dos totais de 24 posições. As variações percentuais usam a mediana das diferenças relativas de cada par.
+Network v17 `04B2F8D9`, one thread, TT cold 16 MiB. Each trial had diagnostic warming and six pairs timed without diagnosis, alternating the order. The times are median of the totals of 24 positions. Percentage variations use the median relative differences of each pair.
 
-| Condição | Desligada | Ligada | Variação |
+| Condition | Off | On | Difference |
 |---|---:|---:|---:|
-| Gerais, profundidade 6, nós | 1 436 750 | 946 329 | −34,13% |
-| Gerais, profundidade 6, tempo | 2 114 ms | 1 448 ms | −31,31% |
-| Mates, profundidade 5, nós | 577 843 | 575 129 | −0,47% |
-| Mates, profundidade 5, tempo | 840 ms | 842 ms | +0,40% |
-| 30 000 nós, profundidade média | 5,375 | 5,750 | +6,98% |
-| 50 ms, profundidade média | 5,417 | 5,875 | +8,43% |
+| General, depth 6, nodes | 1 436 750 | 946 329 | −34,13% |
+| General, depth 6, time | 2 114 ms | 1 448 ms | −31,31% |
+| Mates, depth 5, nodes | 577 843 | 575 129 | −0,47% |
+| Mates, depth 5, time | 840 ms | 842 ms | +0,40% |
+| 30 000 knots, average depth | 5,375 | 5,750 | +6,98% |
+| 50 ms, medium depth | 5,417 | 5,875 | +8,43% |
 
-Nos 24 mates coincidiram os lances, scores e variantes principais finais. Nas posições gerais à profundidade 6 mudaram sete scores e um melhor lance. À profundidade 7 os nós passaram de 3 804 423 para 2 628 317, com três scores e um melhor lance diferentes. Para rever os lances, usei o executável anterior com a mesma rede, LMR desligado e cada lance pesquisado separadamente à profundidade 8.
+In the 24 mates coincided the moves, scores and final main variants. In the general positions to depth 6 changed seven scores and a better move. At depth 7 the nodes went from 3 804 423 to 2 628 317, with three scores and a better move different. To review the moves, I used the previous executable with the same neural network, LMR off and each move searched separately at depth 8.
 
-| Posição | Lance habitual | Lance com poda | Revisão a profundidade 8 |
+| Position | Usual pitch | Pruning with pruning | Review at depth 8 |
 |---|---|---|---|
-| `game_1_ply_16`, profundidade 6 | `a1d1` (+335) | `h1g1` (+335) | +287 contra +208, favorável ao primeiro |
-| `opening_166`, profundidade 7 | `a4c5` (−21) | `g1f3` (−21) | −88 para ambos, com transposição |
+| `game_1_ply_16`, depth 6 | `a1d1` (+335) | `h1g1` (+335) | +287 against +208, in favour of the first |
+| `opening_166`, depth 7 | `a4c5` (−21) | `g1f3` (−21) | -88 for both, with transposition |
 
-O primeiro caso merece acompanhamento. A pesquisa adicional também é uma estimativa. Nenhum destes ensaios mede Elo.
+The first case deserves follow-up, the additional search is also an estimate, none of which measures Elo.
 
-## Validação e confronto
+## Validation and match
 
-Passaram 26 programas Pascal e 52 testes Python em Win64. A versão com a opção desligada reproduziu as 24 pesquisas anteriores à profundidade 5. O perft inicial manteve 197 326 nós. A verificação instrumentada da TT passou. Os testes incluem reposição após interrupção dentro do passe e da confirmação, falsa repetição, único lance legal, afogamento fictício, profundidade reduzida positiva e combinação com outras opções em uma e quatro threads.
+They passed 26 Pascal programs and 52 Python tests in Win64. The offline version reproduced the 24 searches prior to depth 5. The initial perft maintained 197 326 nodes. T.T.'s instrumented check has passed. Tests include replacement after interruption within pass and confirmation, false repetition, only legal move, fictional drowning, positive reduced depth and combination with other options in one and four threads.
 
-O ensaio de integração no Cute Chess usou as quatro aberturas reservadas. A candidata obteve duas vitórias, um empate e cinco derrotas. As oito partidas passaram a validação. Ficam fora da amostra competitiva.
+The test for integration in Cute Chess used the four reserved openings. The candidate won two wins, one draw and five losses. The eight games passed validation. They stay out of the competitive sample.
 
-O SPRT usa as primeiras 600 aberturas distintas de `lichess-604.pgn`, oito meios-lances de livro, cores invertidas, relógio `5+0.1`, uma thread e 16 MiB por motor. Ambos usam o mesmo executável e a v17. Apenas `NullMovePruning` varia. O modelo pentanomial testa 0 contra +10 Elo com erros de 5%, em lotes de 30 pares. Sem cruzar uma fronteira até aos 600 pares, o resultado fica inconclusivo.
+The SPRT uses the first 600 distinct openings of `lichess-604.pgn`, eight book plies, colors reversed, `5+0.1` watch, one thread and 16 MiB per engine. Both use the same executable and v17. Only `NullMovePruning` varies. The pentanomial model tests 0 against +10 Elo with 5% errors in lots of 30 pairs. Without crossing a border to 600 pairs, the result is inconclusive.
 
-## Resultado do SPRT com a v17
+## SPRT result with v17
 
-A campanha local `build/search_nmp/sprt_01` terminou em 20 lotes, com 600 pares completos. A tabela mostra o desempenho da versão com a poda ligada.
+The local `build/search_nmp/sprt_01` campaign ended in 20 batches, with 600 full pairs. The table shows the performance of the version with pruning on.
 
-| Cor | Vitórias | Empates | Derrotas | Pontos | Percentagem |
+| Colour | Wins | Draws | Losses | Points | Percentage |
 |---|---:|---:|---:|---:|---:|
-| Brancas | 310 | 80 | 210 | 350/600 | 58,33% |
-| Pretas | 217 | 58 | 325 | 246/600 | 41,00% |
+| White | 310 | 80 | 210 | 350/600 | 58,33% |
+| Black | 217 | 58 | 325 | 246/600 | 41,00% |
 | Total | 527 | 138 | 535 | 596/1 200 | 49,67% |
 
-O pentanomial para 0, ½, 1, 1½ e 2 pontos por par foi `[78, 61, 329, 55, 77]`. Dos 329 pares equilibrados, 318 tiveram uma vitória de cada versão e 11 tiveram dois empates. As brancas somaram 58,67% dos pontos no conjunto. Cada versão jogou a mesma abertura com ambas as cores.
+The pentanomial for 0, ½, 1, 1½ and 2 points per pair were `[78, 61, 329, 55, 77]`. Of the 329 balanced pairs, 318 had a win for each version and 11 had two draws. The White totaled 58.67% of the points in the set. Each version played the same opening with both colors.
 
-O LLR variou entre −1,953 e +0,134 nos fechos de lote e terminou em **−1,182**, dentro dos limites de ±2,944. A decisão foi `inconclusive_max_pairs`. A estimativa pontual foi −2,3 Elo. O intervalo descritivo aproximado de 95% vai de −17,7 a +13,1 Elo, usando a variância amostral das pontuações por par e a transformação logística. Os resultados continuam compatíveis com perda, igualdade ou ganho de força.
+The LLR ranged from −1.953 to +0.134 in the batch closures and ended in **−1,182**, within ±2.944 limits. The decision was `inconclusive_max_pairs`. The point estimate was −2.3 Elo. The descriptive range of approximately 95% ranges from −17.7 to +13.1 Elo, using the sampling variance of the scores per pair and the logistic transformation. The results remain compatible with loss, equality or gain of strength.
 
-### Profundidade nas partidas
+### Depth in games
 
-Comparei a última linha UCI `info depth` antes de `bestmove` no primeiro lance das brancas após os oito meios-lances de livro. Os 600 pares começaram essa pesquisa com a mesma posição e o mesmo relógio. A profundidade média foi 7,10 com a poda e 6,32 sem ela. A versão com poda chegou mais fundo em 370 aberturas, igualou a profundidade em 226 e ficou abaixo em quatro. As duas escolheram o mesmo lance em 509 aberturas. A medição cobre apenas esta primeira decisão, antes de as partidas poderem divergir.
+I compared the last UCI `info depth` line before `bestmove` in the White' first play after the eight book piles. The 600 pairs began this search with the same position and the same clock. The average depth was 7.10 with pruning and 6.32 without pruning. The pruning version reached deeper in 370 openings, equalled the depth in 226 and was below in four. The two chose the same move in 509 openings. The measurement only covers this first decision before the games can diverge.
 
-### Verificações
+### Checks
 
-Confirmei os hashes dos oito ficheiros de entrada, a configuração UCI, as 600 aberturas distintas e as cores invertidas. Reproduzi os lances dos PGN e confrontei os resultados com os logs. Os 20 resultados cumulativos e o resultado final coincidiram com o recálculo. Não houve derrotas por tempo nem falhas de processo.
+I confirmed the hashes of the eight input files, the UCI configuration, the 600 distinct openings and the colors reversed. I played PGN moves and confronted the results with the logs. The 20 cumulative results and the final result coincided with the recalculation. There were no losses by time or process failures.
 
-O Fairy confirmou que os dois casos `0000` dos lotes 16 e 20 eram terminais. Nos jogos 33 e 34 do lote 5, `d3h7` era legal e todas as 31 defesas permitiam uma explosão vencedora imediata. Mantiveram-se os quatro resultados.
+Fairy confirmed that the two `0000` cases of lots 16 and 20 were terminal. In games 33 and 34 of lot 5, `d3h7` was legal and all 31 defenses allowed an immediate winning explosion. The four results were maintained.
 
-## Reprodução
+## Reproduction
 
-Para repetir o confronto numa pasta nova a partir da raiz do workspace, em CMD ou PowerShell, usar o comando seguinte. A campanha original fica preservada.
+To repeat the match in a new folder from the root of workspace, in CMD or PowerShell, use the next command. The original campaign is preserved.
 
 ```text
 python Booot-chess-engine/tests/blast_sprt.py --option NullMovePruning --output build/search_nmp/sprt_02 --concurrency 6
 ```
 
-Para repetir apenas as medições de velocidade, usar outra pasta nova.
+To repeat only the speed measurements, use another new folder.
 
 ```text
 python Booot-chess-engine/tests/atomic_mate_probe.py build/search_nmp/release/booot_atomic.exe build/search_nmp/repeat_01 --option NullMovePruning
 ```
 
-Os resultados locais em `build/search_nmp` incluem `release-results.json` para a auditoria, `paired` para os pares cronometrados, `verification.json` para a revisão dos lances e `smoke` para as oito partidas de integração.
+Local `build/search_nmp` results include `release-results.json` for audit, `paired` for timed pairs, `verification.json` for review of moves and `smoke` for eight integration games.
