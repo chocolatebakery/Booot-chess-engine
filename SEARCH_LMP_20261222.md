@@ -1,5 +1,27 @@
 # Late Move Pruning no Booot-Atomic
 
+## Confronto de 25 de dezembro de 2026
+
+O [OpenBench #15](https://booot-bench.duckdns.org/test/15/) rejeitou
+a hipótese de +20 nElo contra 0. Mantemos `LateMovePruning=off`.
+Ambos os lados usaram `37f7cf21`, Gen01 v00, as seis alterações do #14,
+uma thread, 16 MiB de hash, livro de validação e 25+0,50 nominal.
+Com LMP houve 495 vitórias, 189 empates e 504 derrotas em 1 188 partidas.
+O servidor registou [24, 62, 429, 57, 22], LLR −3,0036 (limite −2,9444)
+e −2,63 Elo (IC 95% de −12,61 a +7,34). Zero crashes e perdas por tempo.
+
+Os envios de PGN e de resultados diferem. O arquivo trouxe 594 pares
+e uma partida solta. Os pares deram [24, 61, 429, 58, 22] e LLR −2,775,
+insuficiente para reproduzir a decisão oficial. A profundidade média
+no primeiro lance fora do livro passou de 9,12 para 9,26.
+
+No [alerta #32](https://booot-bench.duckdns.org/event/32/), Fairy e
+python-chess aceitam e6e5 entre oito lances legais. O ponto atribuído
+ao LMP permanece contestado. Se o par de um ponto estiver na amostra
+oficial, retirar esse par daria LLR −2,999, ainda abaixo do limite.
+
+## Ensaio local inicial
+
 22 de dezembro de 2026. A [referência anterior](SEARCH_NMP_20261222.md) está preservada em `checkpoint/pre-lmp-20261222`, commit `73e0e42`. Executável Win64 em `build/search_lmp/release/booot_atomic.exe`, SHA-256 `f429b93277ed072aaae81e92d43c8f746fd2224be83f52df4625010f9fff8336`.
 
 **Decisão — manter `LateMovePruning=off`.** O tempo para atingir a profundidade 6 diminuiu 14,48% nas posições gerais. Com orçamento de 50 ms a profundidade média ficou igual. Em 24 aberturas adicionais, a profundidade média no primeiro lance fora do livro aumentou cerca de 0,08. A revisão tática favoreceu lances de ambas as versões. Não houve confronto de força nesta etapa.
