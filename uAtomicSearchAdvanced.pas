@@ -1429,7 +1429,7 @@ function AtomicFV(var board: TBoard; depth, ply, alpha, beta: integer;
   var state: TAdvancedState): integer;
 var moves: TMoveList; undo: TAtomicUndo; scope: TAtomicMoveScope;
     count, i, move, value, searched, bestMove, alphaMove, hashMove, win: integer;
-    inCheck, defend, deltaEligible, deltaAudit: boolean;
+    standPat: integer; earlyEval, inCheck, defend, deltaEligible, deltaAudit: boolean;
     repetitionKey: Int64; previousHistoryHash: QWord;
 begin
   if not EnterNode(ply, state) then Exit(0);
@@ -1438,6 +1438,19 @@ begin
   scope := amsLegal;
   if state.UseQuiescence and not inCheck and (ply <> state.ExcludedPly) then
     scope := amsTactical;
+  // Avoid generating captures for a stand-pat cutoff only when a legal
+  // push proves this is not stalemate. Keep callbacks and blast defences
+  // on the full path. A winning blast outranks even a fail-high eval.
+  earlyEval := (scope = amsTactical) and (state.Net <> nil) and
+    (ply < AtomicSearchMaxPly) and not (abQ in state.BlastOptions) and
+    AtomicProvenOngoing(board, Slice(state.History, state.HistoryLength));
+  if earlyEval then
+  begin
+    standPat := StaticScore(board, ply, state);
+    if (standPat >= beta) and
+       (not (abWin in state.BlastOptions) or not AtomicHasWinningCapture(board, win)) then
+      Exit(standPat);
+  end;
   if ResolveNode(board, ply, alpha, inCheck, scope, state, moves, count,
     repetitionKey, Result) then Exit;
   if ((abWin in state.BlastOptions) or (state.UseQuiescence and (abQ in state.BlastOptions)))
@@ -1459,7 +1472,7 @@ begin
   end
   else if not inCheck then
   begin
-    Result := StaticScore(board, ply, state);
+    if earlyEval then Result := standPat else Result := StaticScore(board, ply, state);
     if Result >= beta then Exit;
     if Result > alpha then alpha := Result;
     if (state.Delta <> nil) and DeltaNode(board, moves, count, Result, alpha, beta) then

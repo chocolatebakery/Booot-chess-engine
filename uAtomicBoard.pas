@@ -30,6 +30,8 @@ function AtomicLegalMoves(var board: TBoard; var moves: TMoveList): integer;
 // Search only. With deferred validation a nonempty list still guarantees
 // a legal move, but quiet candidates must be checked after making them.
 function AtomicCandidates(var board: TBoard; var moves: TMoveList; deferQuiets: boolean): integer;
+// Outside check only. A sufficient condition for at least one legal move.
+function AtomicFreePawnPush(const board: TBoard): boolean;
 // Outside check only. Return whether *any* legal move exists, even when
 // the list of legal captures and promotions is empty.
 function AtomicQuiescenceMoves(var board: TBoard; var moves: TMoveList; out count: integer): boolean;
@@ -309,6 +311,19 @@ begin
   end;
 end;
 
+function AtomicFreePawnPush(const board: TBoard): boolean;
+var us: integer; free: TBitBoard;
+begin
+  us := board.SideToMove;
+  free := board.Pieses[Pawn] and board.Occupancy[us];
+  if us = White then free := free and ((not board.AllPieses) shr 8)
+  else free := free and ((not board.AllPieses) shl 8);
+  // A non-capture cannot explode anything. Removing a pawn outside
+  // the king's visible rays cannot expose a slider. A promotion is fine.
+  Result := (free <> 0) and
+    ((free and not QueenAttacksBB(board.KingSq[us], board.AllPieses)) <> 0);
+end;
+
 function AtomicQuiescenceMoves(var board: TBoard; var moves: TMoveList; out count: integer): boolean;
 var candidates: TMoveList; n, i, color, rights, promotionRank: integer;
 begin
@@ -336,7 +351,7 @@ begin
       moves[count].move := candidates[i].move;
       Inc(count);
     end;
-  if count <> 0 then Exit(true);
+  if (count <> 0) or AtomicFreePawnPush(board) then Exit(true);
 
   // A single quiet move suffices to rule out stalemate. Never accept
   // orthodox castling here without the Atomic transit checks.

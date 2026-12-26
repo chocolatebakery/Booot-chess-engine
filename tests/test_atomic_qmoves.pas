@@ -4,7 +4,7 @@ program test_atomic_qmoves;
 
 uses SysUtils, uBoard, uAtomicBoard, uAtomicOutcome;
 
-var positions, checkedNodes, tacticalMoves: integer;
+var positions, checkedNodes, tacticalMoves, proven: integer;
 
 procedure Require(ok: boolean; const reason: string);
 begin
@@ -24,6 +24,14 @@ begin
   expected := AtomicOutcomeWithHistory(board, true, []);
   inCheck := AtomicInCheck(board.SideToMove, board);
   if inCheck then Inc(checkedNodes);
+  if not inCheck and AtomicProvenOngoing(board, []) then
+  begin
+    Inc(proven);
+    Require((expected = aoOngoing) and (Result > 0), 'false proof of legal play');
+    Require(board.EnPassSq = NonSq, 'EP needs a legal repetition key');
+    Require(not AtomicProvenOngoing(board, [board.Key, board.Key]), 'missed repetition');
+    Require(AtomicProvenOngoing(board, [board.Key]), 'one prior occurrence');
+  end;
   if inCheck then scope := amsLegal else scope := amsTactical;
   actual := AtomicSearchOutcome(board, true, [], moves, count, key, scope);
   Require(actual = expected, 'terminal classification');
@@ -83,6 +91,10 @@ end;
 
 var board: TBoard; moves: TMoveList; undo: TAtomicUndo; game, ply, count: integer;
 begin
+  Fixture('7k/8/8/8/8/8/3P4/K7 w - - 100 1');
+  Fixture('7k/8/8/8/8/8/3P4/8 w - - 0 1');
+  Fixture('7k/8/8/8/8/8/3P4/K7 w - - 99 1');
+  Fixture('7k/8/8/8/8/8/KP5r/8 w - - 0 1');
   Fixture('8/8/8/8/k6q/1n6/6q1/1K6 w - - 0 1');
   Fixture('2K5/6q1/8/7Q/6Q1/3Q3k/8/8 b - - 100 1');
   Fixture('7k/8/8/8/8/8/8/KQ6 w - - 100 1');
@@ -110,6 +122,7 @@ begin
       AtomicMakeMove(moves[Random(count)].move, board, undo);
     end;
   end;
-  Writeln('Verified ', positions, ' positions, ', checkedNodes, ' in check, ',
+  Require(proven > 0, 'no early outcomes tested');
+  Writeln('Verified ', positions, ' positions, ', proven, ' proven ongoing, ', checkedNodes, ' in check, ',
     tacticalMoves, ' tactical moves outside check');
 end.
