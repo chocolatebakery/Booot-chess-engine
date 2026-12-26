@@ -14,6 +14,7 @@ const
   AtomicCaptureVictimWeightMin = -200;
   AtomicCaptureVictimWeightMax = 200;
   AtomicQuietHistoryLimit = 8192;
+  AtomicGoodHistory = 5000;
   AtomicRFPMaxDepth = 2;
   AtomicDeltaMargin = 80;
   AtomicSingularDepth = 6;
@@ -23,7 +24,8 @@ const
 
 type
   TAtomicRootResearch = procedure of object;
-  TAtomicBlastOption = (abWin, abLMR, abQ);
+  // abLosingLast tries quiet moves with a good history before losing captures.
+  TAtomicBlastOption = (abWin, abLMR, abQ, abLosingLast);
   TAtomicBlastOptions = set of TAtomicBlastOption;
   TAtomicBlastConfig = record
     Options: TAtomicBlastOptions;
@@ -658,9 +660,9 @@ procedure OrderMoves(var board: TBoard; var moves: TMoveList; count: integer;
   hashMove, captureVictimWeight, ply: integer; history: PAtomicQuietHistory;
   killers: PAtomicKillerMoves; continuation: PAtomicContinuationHistory;
   contexts: PAtomicMoveContexts; inCheck: boolean; counterMove: integer;
-  captureHistory: PAtomicCaptureHistory);
+  captureHistory: PAtomicCaptureHistory; losingLast: boolean = false);
 const victimValues: array[Pawn..Queen] of integer = (100, 300, 300, 500, 900);
-var i, j, victim, dest: integer; candidate: TMove;
+var i, j, victim, dest, exchange: integer; candidate: TMove;
 begin
   for i := 0 to count - 1 do
     if moves[i].move = hashMove then
@@ -670,7 +672,11 @@ begin
       dest := (moves[i].move shr 6) and 63;
       victim := TypOfPiese[board.Pos[dest]];
       if victim = Empty then victim := Pawn; // en passant
-      moves[i].value := 10000 + AtomicStaticExchange(moves[i].move, board);
+      exchange := AtomicStaticExchange(moves[i].move, board);
+      moves[i].value := 10000 + exchange;
+      // Only quiet moves with a strong history go first.
+      if losingLast and (exchange < 0) and not inCheck then
+        moves[i].value := AtomicGoodHistory + exchange;
       if (victim >= Pawn) and (victim <= Queen) then
         Inc(moves[i].value, victimValues[victim] * captureVictimWeight div 100);
       if (captureHistory <> nil) and not inCheck then
@@ -1400,7 +1406,8 @@ begin
       state.Continuation, @state.Contexts, counterMove, state.CaptureHistory)
   else
     OrderMoves(board, moves, count, orderingMove, state.CaptureVictimWeight,
-      ply, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts, inCheck, counterMove, state.CaptureHistory);
+      ply, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts, inCheck, counterMove, state.CaptureHistory,
+      abLosingLast in state.BlastOptions);
 end;
 
 function PushHistory(const board: TBoard; repetitionKey: Int64; ply: integer;
@@ -2174,7 +2181,7 @@ begin
   else
     OrderMoves(board, moves, count, rootMove, state.CaptureVictimWeight,
       0, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts,
-      AtomicInCheck(board.SideToMove, board), 0, state.CaptureHistory);
+      AtomicInCheck(board.SideToMove, board), 0, state.CaptureHistory, abLosingLast in state.BlastOptions);
   if net <> nil then AtomicNNRefresh(net^, board, state.Accumulators[0]);
   if state.UseBoootImproving or state.UseRFP or (state.RFPStats <> nil) or state.QuietPruning then
   begin
