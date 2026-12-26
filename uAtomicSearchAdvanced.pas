@@ -23,7 +23,8 @@ const
 
 type
   TAtomicRootResearch = procedure of object;
-  TAtomicBlastOption = (abWin, abLMR, abQ);
+  // abQSee skips purely material losing captures in quiescence.
+  TAtomicBlastOption = (abWin, abLMR, abQ, abQSee);
   TAtomicBlastOptions = set of TAtomicBlastOption;
   TAtomicBlastConfig = record
     Options: TAtomicBlastOptions;
@@ -1492,6 +1493,11 @@ begin
   begin
     move := moves[i].move;
     if state.TrackPath then state.Path.Moves[ply] := move;
+    // Stand pat is available here. Keep checks, blast threats and captures
+    // that open a line: the blast can be worth more than its material.
+    if (abQSee in state.BlastOptions) and not inCheck and not defend and
+       ((move and CapPromoFlag) = CaptureFlag) and (AtomicCaptureGain(move, board) < 0) and
+       (AtomicCaptureTactic(move, board) = actMaterial) then Continue;
     // Always search the first tactical move, even in a null window.
     deltaAudit := deltaEligible and (searched > 0) and DeltaCandidate(board, move, hashMove,
       state.Path.Moves[ply - 1]);
