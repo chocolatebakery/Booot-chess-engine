@@ -32,8 +32,10 @@ make EXE=booot_play EVALFILE=/path/to/network.nnue
 make OPENBENCH_DATAGEN=1 EXE=booot_datagen
 ```
 
-The second command builds a generic producer that loads a network at runtime.
-See the [Gen01 experiment](SEARCH_BLAST_GEN01_20261224.md) for validation.
+The first command enables the [OpenBench #24 play profile](SEARCH_GUARDED_20261226.md)
+with 16-bit NNUE accumulators. Use `NNUE_I16=0` for networks outside the
+16-bit bounds. The second command builds the existing generic producer
+with runtime network loading and its own search settings.
 
 ## Homepage
 

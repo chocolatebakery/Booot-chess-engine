@@ -341,6 +341,12 @@ begin
     if (table^.Entries[index].Bound = 0) and (table^.Entries[index].Move = 0) then Exit(index);
     if table^.Entries[index].Bound = 0 then rank := Low(integer)
     else rank := table^.Entries[index].Depth;
+{$IFDEF ATOMIC_GUARDED_PLAY}
+    // Discount entries not touched by recent searches. Age is refreshed by
+    // AtomicTTFindIndex, so useful old entries stay current.
+    if table^.Entries[index].Bound <> 0 then
+      Dec(rank, 8 * integer(byte(table^.Age - table^.Entries[index].Age)));
+{$ENDIF}
     if rank < victimRank then begin victim := index; victimRank := rank; end;
   end;
   Result := victim;
@@ -1189,7 +1195,9 @@ end;
 procedure QuietPruningLimits(var board: TBoard; const moves: TMoveList;
   count, depth, ply, alpha, beta: integer; const state: TAdvancedState;
   out lmpLimit, fpGap: integer; out improving: boolean);
+{$IFNDEF ATOMIC_GUARDED_PLAY}
 var win: integer;
+{$ENDIF}
 begin
   lmpLimit := 0;
   fpGap := 0;
@@ -1208,6 +1216,7 @@ begin
     // Even the last move cannot qualify if its margin is too large.
     if (fpGap < 200) or (AtomicBoootFutilityMargin(depth, count, improving) = 0) then fpGap := 0;
   end;
+{$IFNDEF ATOMIC_GUARDED_PLAY}
   if (lmpLimit = 0) and (fpGap = 0) then Exit;
   if not EnoughPruningMaterial(board) or
      ((KingAttacks[board.KingSq[White]] and Only[board.KingSq[Black]]) <> 0) or
@@ -1216,19 +1225,25 @@ begin
     lmpLimit := 0;
     fpGap := 0;
   end;
+{$ENDIF}
 end;
 
 // Called on a legal quiet child, before updating the NNUE or history.
-// Keep terminal moves, checks, threats and sacrifices even after the
-// ordinary quiet phase would have ended in orthodox Booot.
 function CanPruneQuiet(var board: TBoard; move, hashMove, counterMove, ply: integer;
   const state: TAdvancedState): boolean;
+{$IFNDEF ATOMIC_GUARDED_PLAY}
 var replies: TMoveList; i, dest, target, count, kind: integer; key: Int64;
+{$ENDIF}
 begin
   Result := false;
   if (move = hashMove) or (move = counterMove) or
      ((state.KillerMoves <> nil) and
       ((move = state.KillerMoves^[ply, 0]) or (move = state.KillerMoves^[ply, 1]))) then Exit;
+{$IFDEF ATOMIC_GUARDED_PLAY}
+  // The move is already made. Keep checks and moves that threaten to blast
+  // the enemy king. Do not generate the replies to decide on pruning.
+  Result := (board.CheckersBB = 0) and not AtomicUnderBlastThreat(board);
+{$ELSE}
   dest := (move shr 6) and 63;
   kind := TypOfPiese[board.Pos[dest]];
   if (kind = King) or (board.CheckersBB <> 0) or AtomicUnderBlastThreat(board) then Exit;
@@ -1243,6 +1258,7 @@ begin
        (target = dest) or ((kind <> Pawn) and ((KingAttacks[target] and Only[dest]) <> 0)) then Exit;
   end;
   Result := true;
+{$ENDIF}
 end;
 
 // Booot FV's stand pat + DeltaMargin test for a losing exchange.
@@ -1419,7 +1435,11 @@ begin
   rfpCandidate := false;
   if not quiescence then hashMove := TableMove(board, state.MoveTable);
   if ((state.Correction <> nil) or state.UseBoootImproving or state.UseRFP or (state.RFPStats <> nil) or
+{$IFDEF ATOMIC_GUARDED_PLAY}
+      state.QuietPruning) and not quiescence then
+{$ELSE}
       (state.QuietPruning and (depth >= 2))) and not quiescence then
+{$ENDIF}
   begin
     // Match Booot's -infinity sentinel for an ancestor in check. Evaluations
     // are always from the side to move; ply-2 is the same side.
@@ -1463,9 +1483,12 @@ begin
   // LMR, history updates and StoreScore use the depth actually searched.
   if (state.IIR <> nil) and (depth >= 3) and (hashMove = 0) then
     InternalReduction(board, moves, count, alpha, beta, inCheck, cut, depth, state.IIR^);
-  // At depth one the tactical guard already generates the replies
-  // needed by qsearch. Keep those moves and their exact stand-pat test.
+  // The play profile can test quiet moves at D1 without generating replies.
+{$IFDEF ATOMIC_GUARDED_PLAY}
+  if state.QuietPruning and (depth >= 1) and not inCheck then
+{$ELSE}
   if state.QuietPruning and (depth >= 2) and not inCheck then
+{$ENDIF}
     QuietPruningLimits(board, moves, count, depth, ply, alpha, beta, state,
       lmpLimit, fpGap, quietImproving);
   counterMove := 0;
@@ -1552,6 +1575,13 @@ begin
         Continue;
       end;
     end;
+{$IFDEF ATOMIC_GUARDED_PLAY}
+    // Only prune later non-promotion captures in a shallow null window.
+    if not quiescence and (depth <= 4) and not inCheck and (searched > 0) and (move <> hashMove) and
+       (beta = alpha + 1) and (Result > -AtomicMateScore + AtomicSearchMaxPly) and
+       ((move and CapPromoFlag) = CaptureFlag) and
+       (AtomicCaptureGain(move, board) < -83 * depth) then Continue;
+{$ENDIF}
     if (state.Continuation <> nil) or (state.CounterMoves <> nil) then
       AtomicRecordMoveContext(state.Contexts[ply], board, move, inCheck);
     AtomicMakeMove(move, board, undo);
@@ -1608,12 +1638,22 @@ begin
       AtomicFinalizeCounterContext(state.Contexts[ply], board);
     if state.Net <> nil then
       AtomicNNUpdateDeltas(state.Net^, undo, state.Accumulators[ply], state.Accumulators[ply + 1]);
-    // Restrict LMR to later quiet moves at non-PV nodes, away from mate scores.
+    // The play profile also reduces later PV moves, with one ply less reduction.
     // A checking move is tactical in Atomic even when it does not capture.
     reduceMove := state.UseLMR and state.UsePVS and not inCheck and
-      (depth >= 3) and (searched >= 3) and ((move and CapPromoFlag) = 0) and
+      (depth >= 3) and
+{$IFDEF ATOMIC_GUARDED_PLAY}
+      (searched >= 1) and
+{$ELSE}
+      (searched >= 3) and
+{$ENDIF}
+      ((move and CapPromoFlag) = 0) and
+{$IFDEF ATOMIC_GUARDED_PLAY}
+      (alpha > -AtomicMateScore + AtomicSearchMaxPly);
+{$ELSE}
       (beta = alpha + 1) and (alpha > -AtomicMateScore + AtomicSearchMaxPly) and
       (beta < AtomicMateScore - AtomicSearchMaxPly);
+{$ENDIF}
     if reduceMove and AtomicInCheck(board.SideToMove, board) then
     begin
       reduceMove := false;
@@ -1624,6 +1664,10 @@ begin
     begin
       if state.UseBoootLMR then reduction := AtomicBoootLMRReduction(depth, searched + 1, improving)
       else reduction := 1;
+{$IFDEF ATOMIC_GUARDED_PLAY}
+      if beta > alpha + 1 then Dec(reduction);
+      if cut and (beta = alpha + 1) then Inc(reduction);
+{$ENDIF}
       if reduction > depth - 2 then reduction := depth - 2;
       reduceMove := reduction > 0;
     end;
@@ -1778,7 +1822,15 @@ begin
     // move for this key. StoreScore still writes the upper bound and
     // clears any unrelated move when it replaces a different key.
     if (state.MoveTable <> nil) and state.MoveTable^.BoootTTMove then
+{$IFDEF ATOMIC_GUARDED_PLAY}
+    begin
+      // A quiescence move may update its own entry, never evict another one.
+      if not quiescence or (AtomicTTFindIndex(state.MoveTable, board.Key) >= 0) then
+        StoreTableMove(board, alphaMove, state.MoveTable);
+    end
+{$ELSE}
       StoreTableMove(board, alphaMove, state.MoveTable)
+{$ENDIF}
     else
       StoreTableMove(board, bestMove, state.MoveTable);
     StoreScore(board, depth, ply, originalAlpha, beta, Result, state);
@@ -1813,6 +1865,9 @@ var scratch: array of TAdvancedState;
     count, i, j, kept, value, alpha, searched, alphaMove, captureCount, rootMove: integer;
     repetitionKey, beforeMove: Int64;
     undo: TAtomicUndo; allowed, needNull, needExclusion, needProbCut, applyProbCut: boolean;
+{$IFDEF ATOMIC_GUARDED_PLAY}
+    rootReduction: integer;
+{$ENDIF}
 begin
   FillChar(Result, SizeOf(Result), 0);
   FillChar(state, SizeOf(state), 0);
@@ -2051,7 +2106,23 @@ begin
       AtomicNNUpdateDeltas(net^, undo, state.Accumulators[0], state.Accumulators[1]);
     if usePVS and (searched > 0) then
     begin
-      value := -Search(board, depth - 1, 1, -alpha - 1, -alpha, state, true);
+{$IFDEF ATOMIC_GUARDED_PLAY}
+      // Booot RootSearch: reduce late quiet root moves, then verify any that
+      // beats alpha at full depth. Checks and new blast threats are exempt.
+      rootReduction := 0;
+      if state.UseLMR and (depth >= 3) and (i > 2) and ((moves[i].move and CapPromoFlag) = 0) and
+         (alpha > -AtomicMateScore + AtomicSearchMaxPly) and
+         not AtomicInCheck(board.SideToMove, board) and not AtomicUnderBlastThreat(board) then
+      begin
+        rootReduction := AtomicBoootLMRReduction(depth, i + 1, true) - 1;
+        if rootReduction > depth - 2 then rootReduction := depth - 2;
+        if rootReduction < 0 then rootReduction := 0;
+      end;
+      if rootReduction > 0 then
+        value := -Search(board, depth - 1 - rootReduction, 1, -alpha - 1, -alpha, state, true);
+      if (rootReduction = 0) or (not state.Aborted and (value > alpha)) then
+{$ENDIF}
+        value := -Search(board, depth - 1, 1, -alpha - 1, -alpha, state, true);
       if not state.Aborted and (value > alpha) and (value < rootBeta) then
       begin
         // Booot RootSearch grants time to verify a new contender.

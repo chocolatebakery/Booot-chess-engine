@@ -1726,12 +1726,27 @@ procedure LoadInternalNetwork(var net: TAtomicNetwork);
 begin
   {$IFDEF BOOOT_EMBEDDED_NNUE}
   net := EmbeddedNet;
+{$IFDEF ATOMIC_NNUE_I16}
+  if not AtomicNNFitsI16(net) then raise Exception.Create('embedded network exceeds 16-bit bounds');
+{$ENDIF}
   {$ELSE}
   AtomicNNRandom(NNDefaultSeed, net);
   {$ENDIF}
 end;
 
 procedure AtomicUciMain;
+const
+{$IFDEF ATOMIC_GUARDED_PLAY}
+  DefaultQuietPruning = lmOn;
+  DefaultImproving = true;
+  DefaultDeeperTT = dtAll;
+{$ELSE}
+  DefaultQuietPruning = lmOff;
+  DefaultImproving = false;
+  DefaultDeeperTT = dtOff;
+{$ENDIF}
+  QuietNames: array[TAtomicMovePruningMode] of string = ('off', 'audit', 'on');
+  DeeperNames: array[TAtomicDeeperTT] of string = ('off', 'exact', 'bounds', 'all');
 var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearchWorker;
     depth: integer; nodes, remaining, incTime, moveTime, timeBudget, depthValue: Int64; startTicks: QWord;
     restrictRoot, advanced, useLMR, useQuietHistory, useKillerMoves, useBoootOrdering, useContinuation, useBoootContinuationBonus, useContinuationCapturePenalty, useBoootContinuationUpdates: boolean; allowedMoves: TMoves;
@@ -1768,8 +1783,8 @@ begin
   matePruning := false;
   reverseFutility := false;
   nullMode := nmOn;
-  lateMode := lmOff;
-  futilityMode := lmOff;
+  lateMode := DefaultQuietPruning;
+  futilityMode := DefaultQuietPruning;
   deltaMode := lmOff;
   iirMode := lmOn;
   singularMode := lmOff;
@@ -1795,10 +1810,10 @@ begin
   useAspiration := true;
   useAspirationFailHighReduction := false;
   useBoootLMR := true;
-  useBoootImproving := false;
+  useBoootImproving := DefaultImproving;
   useGroupedTT := true;
   useReversibleTT := true;
-  deeperTT := dtOff;
+  deeperTT := DefaultDeeperTT;
   boootTTMove := true;
   endgames := egFull;
   InitAtomicBitbase;
@@ -1832,14 +1847,14 @@ begin
         SendLine('option name Hash type spin default 16 min 1 max ' + IntToStr(AtomicMaxHashMB));
         SendLine('option name LMR type check default true');
         SendLine('option name BoootLMR type check default true');
-        SendLine('option name BoootImproving type check default false');
+        SendLine('option name BoootImproving type check default ' + LowerCase(BoolToStr(DefaultImproving, true)));
         SendLine('option name BoootProbCut type combo default off var off var audit var on');
         SendLine('option name BoootCorrection type combo default off var off var audit var on');
         SendLine('option name BoootSingular type combo default off var off var audit var on');
         SendLine('option name BoootIIR type combo default on var off var audit var on');
         SendLine('option name DeltaPruning type combo default off var off var audit var on');
-        SendLine('option name FutilityPruning type combo default off var off var audit var on');
-        SendLine('option name LateMovePruning type combo default off var off var audit var on');
+        SendLine('option name FutilityPruning type combo default ' + QuietNames[DefaultQuietPruning] + ' var off var audit var on');
+        SendLine('option name LateMovePruning type combo default ' + QuietNames[DefaultQuietPruning] + ' var off var audit var on');
         SendLine('option name NullMovePruning type combo default on var off var audit var on');
         SendLine('option name ReverseFutility type check default false');
         SendLine('option name MateDistancePruning type check default false');
@@ -1856,7 +1871,7 @@ begin
         SendLine('option name BoootTTMove type check default true');
         SendLine('option name GroupedTT type check default true');
         SendLine('option name ReversibleTT type check default true');
-        SendLine('option name DeeperTT type combo default off var off var exact var bounds var all');
+        SendLine('option name DeeperTT type combo default ' + DeeperNames[DefaultDeeperTT] + ' var off var exact var bounds var all');
         SendLine('option name SearchDiagnostics type check default false');
         SendLine('option name QuietHistory type check default true');
         SendLine('option name KillerMoves type check default false');

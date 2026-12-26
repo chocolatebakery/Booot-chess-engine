@@ -194,6 +194,11 @@ class PersistentTT(unittest.TestCase):
         self.assertEqual(after['trace'], cold['trace'])
 
     def test_scores_without_reductions(self):
+        # A warm hash move changes quiet ordering. Isolate score reuse from
+        # the ordinal and evaluation-based pruning enabled by OpenBench #24.
+        self.s.send('setoption name LateMovePruning value off')
+        self.s.send('setoption name FutilityPruning value off')
+        self.s.send('setoption name DeeperTT value off')
         self.s.send('setoption name LMR value false')
         self.s.send('setoption name Aspiration value false')
         def scores(persistent):

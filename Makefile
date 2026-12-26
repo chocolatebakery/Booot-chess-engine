@@ -1,5 +1,11 @@
 # Public play workers supply EVALFILE at build time. DATAGEN loads it at run time.
 FPC ?= fpc
+# Match OpenBench #24 for play. Use NNUE_I16=0 for wider networks.
+NNUE_I16 ?= 1
+PLAY_FLAGS := -dBOOOT_EMBEDDED_NNUE -dATOMIC_GUARDED_PLAY
+ifeq ($(NNUE_I16),1)
+PLAY_FLAGS += -dATOMIC_NNUE_I16
+endif
 ifeq ($(OS),Windows_NT)
 PYTHON ?= python
 else
@@ -23,7 +29,7 @@ ifeq ($(OPENBENCH_DATAGEN),1)
 else
 ifneq ($(strip $(EVALFILE)),)
 	$(PYTHON) embed_nnue.py "$(EVALFILE)"
-	$(FPC) $(FPC_PLATFORM_FLAGS) -B -Mdelphi -Rintel -O2 -dBOOOT_EMBEDDED_NNUE -o"$(EXE)" booot_atomic.dpr
+	$(FPC) $(FPC_PLATFORM_FLAGS) -B -Mdelphi -Rintel -O2 $(PLAY_FLAGS) -o"$(EXE)" booot_atomic.dpr
 else
 	$(error OpenBench play requires EVALFILE. Use OPENBENCH_DATAGEN=1 for generic DATAGEN)
 endif
