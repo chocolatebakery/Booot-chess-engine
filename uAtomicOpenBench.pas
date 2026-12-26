@@ -29,18 +29,24 @@ end;
 // meaning would change the time control against older revisions.
 procedure AtomicOpenBenchBench;
 const StartPerft4 = 197326;
-var board: TBoard; nodes, elapsed: Int64; started: QWord;
+      MinSampleMs = 500;
+var board: TBoard; nodes, total: Int64; started, elapsed: QWord;
 begin
   FillChar(board, SizeOf(board), 0);
   SetBoard(StartFen, board);
   AtomicRefresh(board);
+  // One perft now fits inside a Windows timer tick on fast machines.
+  // Repeat the same workload so clock scaling never uses a fictitious 1 ms.
+  total := 0;
   started := GetTickCount64;
-  nodes := AtomicPerft(board, 4);
-  elapsed := GetTickCount64 - started;
-  if elapsed < 1 then elapsed := 1;
-  if nodes <> StartPerft4 then Fail('wrong perft from the initial position');
+  repeat
+    nodes := AtomicPerft(board, 4);
+    if nodes <> StartPerft4 then Fail('wrong perft from the initial position');
+    Inc(total, nodes);
+    elapsed := GetTickCount64 - started;
+  until elapsed >= MinSampleMs;
   Writeln('Nodes searched: ', AtomicUciBench);
-  Writeln('NPS: ', (nodes * 1000) div elapsed);
+  Writeln('NPS: ', (total * 1000) div Int64(elapsed));
 end;
 
 function ValueOf(parts: TStringList; const key: string; required: boolean): string;

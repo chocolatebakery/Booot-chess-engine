@@ -55,6 +55,9 @@ that file together with any intended change of the search tree.
 The command also checks perft 4 from the initial position (197326 nodes) and
 reports its speed as NPS. OpenBench scales the clock with this value, so it
 keeps the meaning it had in older revisions, whose bench is 197326.
+The timer now covers at least 500 ms of repeated perft runs to avoid
+single-tick measurements. This rate measures move generation and board
+updates. Use the UCI search output to measure search speed.
 
 ## Homepage
 
