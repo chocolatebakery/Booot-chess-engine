@@ -78,6 +78,7 @@ type
     FUseBoootLMR, FUseBoootImproving, FUseGroupedTT, FUseReversibleTT: boolean;
     FDeeperTT: TAtomicDeeperTT;
     FBoootTTMove: boolean;
+    FPartialIteration: boolean;
     FEndgames: TAtomicEndgameMode;
     FBlast: TAtomicBlastConfig;
     FMatePruning: TAtomicMatePruning;
@@ -1395,7 +1396,7 @@ var depth, bestMove, lastScore, rootAlpha, rootBeta, delta,
     resultAtDepth: TAtomicSearchResult; continuationPtr: PAtomicContinuationHistory;
     counterPtr: PAtomicCounterMoves;
     capturePtr: PAtomicCaptureHistory;
-    fallbackMoves: TMoveList; count, i: integer;
+    fallbackMoves: TMoveList; count, i, provenMove: integer;
     outcome: TAtomicOutcome;
     stopTest: TAtomicSearchStop;
     smp: PSMPContext;
@@ -1432,6 +1433,7 @@ begin
       if rootBeta > AtomicMateScore + 1 then rootBeta := AtomicMateScore + 1;
     end;
     iterationComplete := false;
+    provenMove := bestMove;
     retryReduction := 0;
     fullDepthOnly := false;
     while not ShouldStop do
@@ -1471,6 +1473,12 @@ begin
         resultAtDepth, resultAtDepth.Complete);
       // Keep a legal fallback even when the first iteration was interrupted.
       if (bestMove = 0) and (resultAtDepth.Move <> 0) then bestMove := resultAtDepth.Move;
+      // Follow a chain of proofs that starts at the previous best move. A
+      // fail-low or a different first move breaks it.
+      if (attemptDepth = depth) and (provenMove <> 0) then
+        if (resultAtDepth.FirstMove = provenMove) and (resultAtDepth.ProvenMove <> 0) then
+          provenMove := resultAtDepth.ProvenMove
+        else if resultAtDepth.Complete then provenMove := bestMove;
       if not resultAtDepth.Complete then Break;
       if (resultAtDepth.Outcome <> aoOngoing) or (resultAtDepth.Move = 0) then
       begin iterationComplete := true; Break; end;
@@ -1506,7 +1514,16 @@ begin
       else begin iterationComplete := true; Break; end;
       delta := delta + delta div 4 + 2;
     end;
-    if not iterationComplete then Break;
+    if not iterationComplete then
+    begin
+      if FPartialIteration and (smp = nil) and (provenMove <> bestMove) then
+      begin
+        SendLine('info string partial iteration ' + IntToStr(depth) + ' prefers ' +
+          StringMove(provenMove) + ' to ' + StringMove(bestMove));
+        bestMove := provenMove;
+      end;
+      Break;
+    end;
     bestMove := resultAtDepth.Move;
     lastScore := resultAtDepth.Score;
     if smp = nil then ReportIteration(depth, totalNodes, resultAtDepth)
@@ -1798,6 +1815,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     useCaptureHistory, useRootCaptureHistory, useAspiration, useAspirationFailHighReduction, useBoootLMR, useBoootImproving, useGroupedTT, useReversibleTT: boolean;
     deeperTT: TAtomicDeeperTT;
     boootTTMove: boolean;
+    partialIteration: boolean;
     endgames: TAtomicEndgameMode;
     ending: TAtomicEnding;
     strong, neural: integer;
@@ -1875,6 +1893,7 @@ begin
   useReversibleTT := true;
   deeperTT := DefaultDeeperTT;
   boootTTMove := true;
+  partialIteration := false;
   endgames := egFull;
   InitAtomicBitbase;
   blastOptions := [abWin];
@@ -1940,6 +1959,7 @@ begin
         SendLine('option name CaptureHistory type check default false');
         SendLine('option name RootCaptureHistory type check default false');
         SendLine('option name BoootTime type check default true');
+        SendLine('option name PartialIteration type check default false');
         SendLine('option name Aspiration type check default true');
         SendLine('option name AspirationFailHighReduction type check default false');
         SendLine('option name BoootOrdering type check default false');
@@ -2012,6 +2032,11 @@ begin
               (LowerCase(words[3]) = 'value') and
               ((LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false')) then
         boootTime := LowerCase(words[4]) = 'true'
+      else if (words[0] = 'setoption') and (words.Count = 5) and
+              (words[1] = 'name') and (LowerCase(words[2]) = 'partialiteration') and
+              (LowerCase(words[3]) = 'value') and
+              ((LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false')) then
+        partialIteration := LowerCase(words[4]) = 'true'
       else if (words[0] = 'setoption') and (words.Count = 5) and
               (words[1] = 'name') and (LowerCase(words[2]) = 'searchdiagnostics') and
               (LowerCase(words[3]) = 'value') then
@@ -2398,6 +2423,7 @@ begin
         if advanced and persistentTT then worker.FSession := @session;
         worker.FTimePlan := timePlan;
         worker.FBoootTTMove := boootTTMove and advanced;
+        worker.FPartialIteration := partialIteration and advanced;
         if advanced then worker.FEndgames := endgames;
         worker.FDiagnostics := diagnostics;
         worker.FWorkerPool := workerPool;

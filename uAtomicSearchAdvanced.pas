@@ -2183,6 +2183,7 @@ begin
       state.StaticEvaluations[0] := StaticScore(board, 0, state);
   end;
   Result.Move := moves[0].move;
+  Result.FirstMove := Result.Move;
   Result.Score := -AtomicMateScore - 1;
   state.History[state.HistoryLength] := repetitionKey;
   state.HistoryHash := NextHistoryHash(ScoreHistoryHash(state, board.Rule50), repetitionKey);
@@ -2265,6 +2266,7 @@ begin
     if state.Aborted then rootCosts^ := nil else SetLength(rootCosts^, searched);
   Result.Nodes := state.Nodes;
   Result.Complete := not state.Aborted;
+  Result.ProvenMove := alphaMove;
   if Result.Complete and (pv <> nil) and (Result.Score > rootAlpha) and (Result.Score < rootBeta) then
     Result.PV := pv^.Lines[0];
   // Never update from an interrupted search or an upper-bound-only fail-low.

@@ -30,6 +30,10 @@ type
     Complete: boolean;
     Outcome: TAtomicOutcome;
     PV: TAtomicPVLine;
+    // Also valid when Complete is false. ProvenMove is the last fully searched
+    // move that raised alpha, zero if none did. Every root move searched before
+    // it, starting with FirstMove, scored no more than alpha at that point.
+    FirstMove, ProvenMove: integer;
   end;
 
 procedure AtomicExtendPV(var table: TAtomicPVTable; ply, move: integer);
