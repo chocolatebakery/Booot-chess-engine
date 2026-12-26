@@ -4,7 +4,7 @@
   {$MODE Delphi}
 {$ENDIF}
 
-{$Define pext}
+{$IFDEF BOOOT_PEXT}{$Define pext}{$ENDIF}
 
 interface
    uses uBitBoards,SysUtils,DateUtils;

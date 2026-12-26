@@ -37,6 +37,9 @@ with 16-bit NNUE accumulators. Use `NNUE_I16=0` for networks outside the
 16-bit bounds. The second command builds the existing generic producer
 with runtime network loading and its own search settings.
 
+Slider attacks use magic bitboards. On Intel or Zen 3 and later, `PEXT=1`
+may be faster; the search tree and `bench` signature are the same.
+
 `make test EVALFILE=...` builds the Pascal tests with the release defines and
 runs them. `make debug EXE=booot_debug EVALFILE=...` builds a play engine with
 range checks, assertions and line numbers.

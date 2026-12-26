@@ -4,7 +4,7 @@
   {$MODE Delphi}
 {$ENDIF}
 
-{$Define pext}
+{$IFDEF BOOOT_PEXT}{$Define pext}{$ENDIF}
  // Все что связано с работой битбордов - тут.
 
 interface

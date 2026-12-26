@@ -7,6 +7,11 @@ ifeq ($(NNUE_I16),1)
 GUARDED_FLAGS += -dATOMIC_NNUE_I16
 EMBED_FLAGS := --i16
 endif
+# Magic bitboards are the default. PEXT is microcoded on AMD before Zen 3,
+# where it costs a third of the search speed. Both give the same tree.
+ifeq ($(PEXT),1)
+GUARDED_FLAGS += -dBOOOT_PEXT
+endif
 PLAY_FLAGS := -dBOOOT_EMBEDDED_NNUE $(GUARDED_FLAGS)
 ifeq ($(OS),Windows_NT)
 PYTHON ?= python

@@ -4,7 +4,7 @@
   {$MODE Delphi}
 {$ENDIF}
 
-{$Define pext}
+{$IFDEF BOOOT_PEXT}{$Define pext}{$ENDIF}
 //{$Define AddLayer}
 interface
 uses SysUtils,Classes,types,uBitBoards,uBoard,DateUtils;
