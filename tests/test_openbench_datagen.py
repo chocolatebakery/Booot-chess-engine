@@ -1,4 +1,5 @@
 """Small end-to-end checks; set BOOOT_TEST_ENGINE and BOOOT_TEST_NET."""
+import json
 import math
 import os
 from pathlib import Path
@@ -23,11 +24,15 @@ class OpenBenchDatagenTest(unittest.TestCase):
     def test_bench_and_uci(self):
         result = subprocess.run([ENGINE, 'bench'], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Nodes searched: 197326', result.stdout)
+        nodes = int(result.stdout.split('Nodes searched: ')[1].split()[0])
         result = self.run_engine('uci\nisready')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('uciok', result.stdout)
         self.assertIn('readyok', result.stdout)
+        # The internal network differs, so each OpenBench role has a signature.
+        role = 'play' if 'info string NNUE internal SHA256' in result.stdout else 'datagen'
+        expected = json.loads(Path(__file__).with_name('bench.json').read_text())
+        self.assertEqual(nodes, expected[role], f'{role} bench changed; update tests/bench.json')
 
     def test_exact_count_and_no_overwrite(self):
         with tempfile.TemporaryDirectory(prefix='booot openbench ') as tmp:

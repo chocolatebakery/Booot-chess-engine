@@ -4,7 +4,7 @@
 
 The previous producer at aae173f and the DATAGEN target at 05c1b34 produced identical Bullet bytes on the sample below. The play target at 05c1b34 used different compiler defines and search options. Updating the engine revision alone to that play release would leave self-play on the old profile.
 
-Build this branch with `make OPENBENCH_DATAGEN=1 EXE=booot_datagen`. The network is supplied at runtime. Both targets use the guarded search and 16-bit NNUE accumulators by default. Loading rejects weights outside the accumulator bound. Use `NNUE_I16=0` for the wider accumulator. The OpenBench benchmark remains the 197326-node perft check.
+Build this branch with `make OPENBENCH_DATAGEN=1 EXE=booot_datagen`. The network is supplied at runtime. Both targets use the guarded search and 16-bit NNUE accumulators by default. Loading rejects weights outside the accumulator bound. Use `NNUE_I16=0` for the wider accumulator. The producer at 6b41c6d reports the 197326-node perft as its OpenBench benchmark. Later revisions report a search signature, described in the [README](README.md#bench-signature).
 
 Opening verification and play use the same search settings. They include PVS, quiescence, quiet history, Booot LMR and improving, immediate blast wins, NMP, LMP, futility pruning, IIR and full Atomic endgames. Each worker uses a private grouped 16 MiB TT with move ordering, reversible history, deeper probes and age advanced once per decision. Games and opening retries clear the table. The decision loop uses full windows and node budgets with the last completed depth. UCI time management and aspiration are outside this loop. Reverse futility and mate distance pruning remain off.
 

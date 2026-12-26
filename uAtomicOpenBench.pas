@@ -8,7 +8,7 @@ procedure AtomicOpenBenchCommand(const line: string);
 
 implementation
 
-uses Classes, SysUtils, Process, uBoard, uAtomicBoard;
+uses Classes, SysUtils, Process, uBoard, uAtomicBoard, uAtomicUci;
 
 const
   StartFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -22,7 +22,13 @@ begin
   raise Exception.Create(message);
 end;
 
+// The signature is a fixed-depth search with the default UCI options. It
+// depends on the search, the compiler defines and the internal network, so
+// play and DATAGEN builds have different values. NPS stays the speed of the
+// legal move generator. OpenBench scales the clock with it, and changing the
+// meaning would change the time control against older revisions.
 procedure AtomicOpenBenchBench;
+const StartPerft4 = 197326;
 var board: TBoard; nodes, elapsed: Int64; started: QWord;
 begin
   FillChar(board, SizeOf(board), 0);
@@ -32,7 +38,8 @@ begin
   nodes := AtomicPerft(board, 4);
   elapsed := GetTickCount64 - started;
   if elapsed < 1 then elapsed := 1;
-  Writeln('Nodes searched: ', nodes);
+  if nodes <> StartPerft4 then Fail('wrong perft from the initial position');
+  Writeln('Nodes searched: ', AtomicUciBench);
   Writeln('NPS: ', (nodes * 1000) div elapsed);
 end;
 

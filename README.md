@@ -37,6 +37,18 @@ with 16-bit NNUE accumulators. Use `NNUE_I16=0` for networks outside the
 16-bit bounds. The second command builds the existing generic producer
 with runtime network loading and its own search settings.
 
+### Bench signature
+
+`booot_play bench` searches 20 fixed positions at depth 8 with the default
+UCI options and prints the node total. It changes with the search, the
+compiler defines and the internal network. The two roles therefore have
+different signatures, listed in [tests/bench.json](tests/bench.json). Update
+that file together with any intended change of the search tree.
+
+The command also checks perft 4 from the initial position (197326 nodes) and
+reports its speed as NPS. OpenBench scales the clock with this value, so it
+keeps the meaning it had in older revisions, whose bench is 197326.
+
 ## Homepage
 
 https://github.com/booot76/Booot-chess-engine

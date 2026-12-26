@@ -5,6 +5,9 @@ unit uAtomicUci;
 interface
 
 procedure AtomicUciMain;
+// Search a fixed list of positions with the default UCI options and return
+// the node total. The list and depth are part of the OpenBench signature.
+function AtomicUciBench: Int64;
 
 implementation
 
@@ -16,6 +19,30 @@ const
   AtomicMaxSearchThreads = 64;
   AtomicDefaultHashMB = 16;
   AtomicMaxHashMB = 1024;
+  BenchDepth = 8;
+  // Openings, middlegames, both castling sides, en passant, adjacent kings,
+  // promotion, a sparse ending and forced explosion wins and losses.
+  BenchFens: array[0..19] of string = (
+    'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    'rnbqkbnr/1pp1pppp/8/p2p4/2P1P3/8/PP1P1PPP/RNBQKBNR w KQkq - 0 1',
+    'r3k2r/1pp1bppp/p1np4/8/3P4/2P1PN2/PP3PPP/R3KB1R w KQkq - 1 9',
+    'rn1qkb1r/1pp2pp1/p6p/3p4/4P3/1QPP1P1N/PP4PP/R3KB1R w KQkq - 0 9',
+    'rnb1k1nr/3q2pp/1B3p2/pp1pp3/1bP3P1/3P4/PPQ1PPBP/R3K1NR w KQkq - 4 9',
+    'rn1qkbr1/1bp5/4pppp/pp1p4/3PPP1P/2N4N/PPP5/R1BQKB1R w KQq - 1 9',
+    'rn1q1rk1/1p2npbp/p7/3pp1p1/3PP3/2P2P1N/6PP/RN1QKB1R w KQ - 1 9',
+    'r1b1k1nr/2p1qpp1/pp5p/3p4/P3PB2/5PPN/1PP4P/R2QK2R w KQkq - 1 9',
+    'r1bqkb2/pp2pp2/2pp4/8/4N3/P3P3/1PPP1PPP/R1B1K2R w KQq - 0 9',
+    'r3kb1r/pp1p3p/2p1pp2/1B4N1/6n1/P3P3/1PPP1PPP/R1B1K2R w KQkq - 2 9',
+    'r3k2r/ppp1qppp/8/3pP3/8/8/PPP1QPPP/R3K2R w KQkq d6 0 12',
+    'r3k2r/ppp2ppp/8/8/3Pp3/8/PPP2PPP/R3K2R b KQkq d3 0 12',
+    '8/2p3p1/8/3kK3/8/1P4P1/3r4/1R2R3 w - - 0 40',
+    '8/P5k1/8/2n5/8/5N2/1p4K1/8 w - - 0 50',
+    '8/5k2/8/8/3Q4/8/2K5/8 w - - 0 60',
+    'rnbqkb1r/pp1pp1pp/2p4n/8/4P3/2N5/PPPP1PPP/R1BQKB1R w KQkq - 0 5',
+    'r2k2nr/p1p2ppp/8/1pbp4/1Q6/2P2NP1/PP5P/4RK1R w - - 1 17',
+    '8/pp1k2pp/2pPb3/2K5/3nN3/4b1P1/PPP4P/R5R1 b - - 12 23',
+    '8/pp1k2pp/2pPb3/1nK5/4N3/4b1P1/PPP4P/R5R1 w - - 13 24',
+    '5k2/5Pr1/2p2R2/3p2p1/pP2p2p/P3P2P/2P5/4qB1K b - - 3 27');
 
 type
   TKeys = array of Int64;
@@ -164,9 +191,11 @@ type
   end;
 
 var OutputLock: TRTLCriticalSection;
+    OutputMuted: boolean = false;
 
 procedure SendLine(const s: string);
 begin
+  if OutputMuted then Exit;
   EnterCriticalSection(OutputLock);
   try
     Writeln(s);
@@ -1505,6 +1534,7 @@ begin
     begin FStopReason := 'mate'; Break; end;
     if ClockFinished(resultAtDepth) then Break;
   end;
+  FTotalNodes := totalNodes;
   if smp <> nil then Exit;
   ReportStop(totalNodes);
   // A stop can arrive before depth 1 starts: still produce a legal move when
@@ -1734,7 +1764,9 @@ begin
   {$ENDIF}
 end;
 
-procedure AtomicUciMain;
+// A nil script reads standard input. Otherwise run the listed commands with
+// the same loop and defaults, let every search finish and add up its nodes.
+procedure RunUci(script: TStrings; out scriptNodes: Int64);
 const
 {$IFDEF ATOMIC_GUARDED_PLAY}
   DefaultQuietPruning = lmOn;
@@ -1766,6 +1798,20 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     net, newNet: PAtomicNetwork; filename, error: string; i, valueIndex, captureVictimWeight, paramValue, searchThreads, hashMB: integer;
     accumulator: TAtomicAccumulator; outcome: TAtomicOutcome;
 
+  function NextLine: boolean;
+  begin
+    if script = nil then
+    begin
+      Result := not Eof(Input);
+      if Result then ReadLn(line);
+      Exit;
+    end;
+    Result := script.Count > 0;
+    if not Result then Exit;
+    line := script[0];
+    script.Delete(0);
+  end;
+
   procedure InvalidateTables;
   begin
     StopWorker(worker);
@@ -1773,6 +1819,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
   end;
 
 begin
+  scriptNodes := 0;
   InitCriticalSection(OutputLock);
   FillChar(session, SizeOf(session), 0);
   persistentTT := true;
@@ -1827,9 +1874,8 @@ begin
     FillChar(board, SizeOf(board), 0);
     SetBoard(StartFen, board);
     AtomicRefresh(board);
-    while not Eof(Input) do
+    while NextLine do
     begin
-      ReadLn(line);
       SplitWords(line, words);
       if words.Count = 0 then Continue;
       if words[0] = 'quit' then Break
@@ -2245,7 +2291,12 @@ begin
       else if words[0] = 'position' then
       begin
         StopWorker(worker);
-        if not SetPosition(words, board, keys) then SendLine('info string invalid position or illegal move');
+        if not SetPosition(words, board, keys) then
+        begin
+          // Never let a rejected position silently repeat the previous one.
+          if script <> nil then raise Exception.Create('invalid bench position: ' + line);
+          SendLine('info string invalid position or illegal move');
+        end;
       end
       else if words[0] = 'perft' then
       begin
@@ -2347,6 +2398,11 @@ begin
         // FPC may skip Execute when a suspended thread is terminated before
         // it starts, which would otherwise lose the required bestmove reply.
         worker.FStarted.WaitFor(INFINITE);
+        if script <> nil then
+        begin
+          worker.WaitFor;
+          Inc(scriptNodes, worker.FTotalNodes);
+        end;
       end;
     end;
   finally
@@ -2354,6 +2410,31 @@ begin
     Dispose(net);
     words.Free;
     DoneCriticalSection(OutputLock);
+  end;
+end;
+
+procedure AtomicUciMain;
+var ignored: Int64;
+begin
+  RunUci(nil, ignored);
+end;
+
+function AtomicUciBench: Int64;
+var script: TStringList; i: integer;
+begin
+  script := TStringList.Create;
+  OutputMuted := true;
+  try
+    for i := Low(BenchFens) to High(BenchFens) do
+    begin
+      script.Add('ucinewgame');
+      script.Add('position fen ' + BenchFens[i]);
+      script.Add('go depth ' + IntToStr(BenchDepth));
+    end;
+    RunUci(script, Result);
+  finally
+    OutputMuted := false;
+    script.Free;
   end;
 end;
 
