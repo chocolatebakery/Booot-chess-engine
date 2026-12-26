@@ -23,7 +23,8 @@ const
 
 type
   TAtomicRootResearch = procedure of object;
-  TAtomicBlastOption = (abWin, abLMR, abQ);
+  // abTreeRep scores the first repetition inside the search as a draw.
+  TAtomicBlastOption = (abWin, abLMR, abQ, abTreeRep);
   TAtomicBlastOptions = set of TAtomicBlastOption;
   TAtomicBlastConfig = record
     Options: TAtomicBlastOptions;
@@ -429,6 +430,7 @@ type
     Aborted: boolean;
     History: array[0..AtomicSearchMaxHistory - 1] of Int64;
     HistoryLength: integer;
+    TreeStart: integer; // one recurrence from this history index is a draw
     ReversibleTT: boolean;
     HistoryHash: QWord;
     Evaluator: TAtomicEvaluator;
@@ -490,6 +492,7 @@ begin
 end;
 
 const EmptyHistoryHash = QWord($CBF29CE484222325);
+  TreeRootMark = QWord($A0761D6478BD642F);
 
 // The stack still contains every repetition key. A zero halfmove clock
 // makes its entire prefix unreachable, including after an Atomic explosion.
@@ -505,6 +508,12 @@ begin
   Result := ScoreHistoryHash(state, rule50);
   // Separate scores across evaluation modes in both private and shared TT.
   Result := Result xor (QWord(Ord(state.Endgames)) shl 62);
+end;
+
+// Scratch searches that start without a history contain only their own nodes.
+function FreshTreeStart(const state: TAdvancedState): integer; inline;
+begin
+  if abTreeRep in state.BlastOptions then Result := 0 else Result := High(integer);
 end;
 
 function NextHistoryHash(hash: QWord; key: Int64): QWord; inline;
@@ -922,6 +931,7 @@ begin
   probe^.ExcludedPly := ply;
   probe^.OnlyMove := false;
   probe^.HistoryLength := state.HistoryLength;
+  probe^.TreeStart := state.TreeStart;
   probe^.HistoryHash := state.HistoryHash;
   System.Move(state.History[0], probe^.History[0], state.HistoryLength * SizeOf(Int64));
   probe^.Accumulators[ply] := state.Accumulators[ply];
@@ -1025,6 +1035,7 @@ begin
       // The blast removed material permanently. No pre-capture position
       // can recur. Both probes search legal moves with the real child NNUE.
       probe^.HistoryLength := 0;
+      probe^.TreeStart := FreshTreeStart(state);
       probe^.HistoryHash := EmptyHistoryHash;
       probe^.Nodes := state.Nodes;
       AtomicNNUpdateDeltas(state.Net^, undo, state.Accumulators[ply], probe^.Accumulators[ply+1]);
@@ -1137,6 +1148,7 @@ begin
   probe^.NullPly := ply + 1;
   probe^.NullTerminal := false;
   probe^.HistoryLength := 0;
+  probe^.TreeStart := FreshTreeStart(state);
   probe^.HistoryHash := EmptyHistoryHash;
   probe^.Accumulators[ply + 1] := state.Accumulators[ply];
   AtomicMakeNull(board, undo);
@@ -1158,6 +1170,7 @@ begin
     Inc(stats^.Rechecks);
     probe^.NullPly := 0;
     probe^.HistoryLength := state.HistoryLength;
+    probe^.TreeStart := state.TreeStart;
     probe^.HistoryHash := state.HistoryHash;
     System.Move(state.History[0], probe^.History[0], state.HistoryLength * SizeOf(Int64));
     probe^.Accumulators[ply] := state.Accumulators[ply];
@@ -1248,7 +1261,7 @@ begin
   kind := TypOfPiese[board.Pos[dest]];
   if (kind = King) or (board.CheckersBB <> 0) or AtomicUnderBlastThreat(board) then Exit;
   if AtomicSearchOutcome(board, true, Slice(state.History, state.HistoryLength),
-      replies, count, key, amsTactical) <> aoOngoing then Exit;
+      replies, count, key, amsTactical, state.TreeStart) <> aoOngoing then Exit;
   for i := 0 to count - 1 do
   begin
     target := (replies[i].move shr 6) and 63;
@@ -1344,7 +1357,7 @@ var outcome: TAtomicOutcome; i: integer;
 begin
   Result := true;
   outcome := AtomicSearchOutcome(board, true, Slice(state.History, state.HistoryLength),
-    moves, count, repetitionKey, scope);
+    moves, count, repetitionKey, scope, state.TreeStart);
   if outcome <> aoOngoing then
   begin
     if ply = state.NullPly then state.NullTerminal := true;
@@ -1443,7 +1456,7 @@ begin
   // on the full path. A winning blast outranks even a fail-high eval.
   earlyEval := (scope = amsTactical) and (state.Net <> nil) and
     (ply < AtomicSearchMaxPly) and not (abQ in state.BlastOptions) and
-    AtomicProvenOngoing(board, Slice(state.History, state.HistoryLength));
+    AtomicProvenOngoing(board, Slice(state.History, state.HistoryLength), state.TreeStart);
   if earlyEval then
   begin
     standPat := StaticScore(board, ply, state);
@@ -2115,6 +2128,9 @@ begin
   state.CaptureVictimWeight := captureVictimWeight;
   for i := 0 to High(scratch) do scratch[i].CaptureVictimWeight := captureVictimWeight;
   state.HistoryLength := Length(previousKeys);
+  // Returning to the root itself still needs the usual third occurrence.
+  state.TreeStart := High(integer);
+  if abTreeRep in state.BlastOptions then state.TreeStart := state.HistoryLength + 1;
   state.ReversibleTT := (moveTable <> nil) and moveTable^.Reversible;
   state.HistoryHash := EmptyHistoryHash;
   for i := 0 to High(previousKeys) do
@@ -2187,6 +2203,8 @@ begin
   Result.Score := -AtomicMateScore - 1;
   state.History[state.HistoryLength] := repetitionKey;
   state.HistoryHash := NextHistoryHash(ScoreHistoryHash(state, board.Rule50), repetitionKey);
+  // The same keys draw sooner below a later root, so do not share those scores.
+  if abTreeRep in state.BlastOptions then state.HistoryHash := state.HistoryHash xor TreeRootMark;
   Inc(state.HistoryLength);
   // Results at or outside the window are bounds, not exact scores.
   if rootAlpha < -AtomicMateScore - 1 then rootAlpha := -AtomicMateScore - 1;
