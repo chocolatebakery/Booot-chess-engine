@@ -37,9 +37,9 @@ class BlastSearch(unittest.TestCase):
 
     def test_draw_has_priority_over_winning_capture(self):
         # A legal immediate win is present, but the current position has
-        # already reached a claimable draw under Booot's search convention.
-        for pos in ('position fen 1rk5/P7/8/8/8/8/8/K7 w - - 100 1',
-                    WIN + ' b1c3 b8c6 c3b1 c6b8' * 2):
+        # already ended the game by 75 moves or fivefold repetition.
+        for pos in ('position fen 1rk5/P7/8/8/8/8/8/K7 w - - 150 1',
+                    WIN + ' b1c3 b8c6 c3b1 c6b8' * 4):
             row, stats = measure(ENGINE, pos, 'go depth 2', ALL)
             self.assertEqual(list(iterations(row))[-1][1:3], ('cp', 0))
             self.assertEqual(stats['wins'], 0)

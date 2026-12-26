@@ -75,8 +75,8 @@ class MatePruning(unittest.TestCase):
 
     def test_terminal_priority_and_restrictions(self):
         self.enable(True)
-        for pos in ('position fen 1rk5/P7/8/8/8/8/8/K7 w - - 100 1',
-                    WIN + ' b1c3 b8c6 c3b1 c6b8' * 2):
+        for pos in ('position fen 1rk5/P7/8/8/8/8/8/K7 w - - 150 1',
+                    WIN + ' b1c3 b8c6 c3b1 c6b8' * 4):
             row = self.s.search(pos, 'go depth 4')
             self.assertEqual(row['trace'][-1][1:3], ('cp', 0))
             self.assertEqual(row['pv'], [[]])

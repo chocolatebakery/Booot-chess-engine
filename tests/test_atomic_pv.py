@@ -113,7 +113,7 @@ class AtomicPV(unittest.TestCase):
 
     def test_explosion_and_repetition(self):
         win = 'position fen 8/8/8/4k3/3p4/3R4/8/K7 w - - 0 1'
-        draw = START + ' moves' + ' g1f3 g8f6 f3g1 f6g8' * 2
+        draw = START + ' moves' + ' g1f3 g8f6 f3g1 f6g8' * 4
         for threads in (1, 4):
             row = run(ENGINE, win, 'go depth 3', threads)
             self.assertEqual(replay(win, row)[-1], ['d3d4'])

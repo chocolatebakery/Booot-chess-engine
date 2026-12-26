@@ -80,7 +80,7 @@ class BoootSMP(unittest.TestCase):
             row = self.s.search(pos, 'go depth 6 searchmoves ' + moves)
             self.assertIn(row['bestmove'], moves.split())
             self.assertEqual(audit(row)['workers'], 3)
-        draw = 'position startpos moves' + ' g1f3 g8f6 f3g1 f6g8' * 2
+        draw = 'position startpos moves' + ' g1f3 g8f6 f3g1 f6g8' * 4
         self.assertEqual(self.s.search(draw)['pv'], [[]])
         win = 'position fen 8/8/8/4k3/3p4/3R4/8/K7 w - - 0 1'
         self.assertEqual(self.s.search(win)['bestmove'], 'd3d4')

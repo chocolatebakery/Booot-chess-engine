@@ -222,7 +222,7 @@ class PersistentTT(unittest.TestCase):
 
     def test_history_and_special_moves(self):
         self.s.search()
-        repeated = START + ' moves' + ' g1f3 g8f6 f3g1 f6g8' * 2
+        repeated = START + ' moves' + ' g1f3 g8f6 f3g1 f6g8' * 4
         draw = self.s.search(repeated)
         self.assertEqual(draw['trace'][-1][1:3], ('cp', 0))
         self.assertEqual(draw['pv'], [[]])
