@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
@@ -29,6 +30,34 @@ class Embedding(unittest.TestCase):
             path.write_bytes(bytes(197378) + (b'bullet' * 11)[:62])
             with self.assertRaisesRegex(ValueError, 'OpenBench ID'):
                 render(path)
+
+    def test_reject_wide_weights_for_i16(self):
+        features, hidden = 768, 128
+        count = features * hidden + 3 * hidden + 1
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'wide.nnue'
+
+            def write(changes):
+                values = [0] * count
+                for index, value in changes:
+                    values[index] = value
+                path.write_bytes(struct.pack(f'<{count}h', *values) + (b'bullet' * 11)[:62])
+
+            output = (features + 1) * hidden
+            write([(output, 127), (output + 1, -127)])
+            render(path, i16=True)
+            write([(output, 128)])
+            render(path)
+            with self.assertRaisesRegex(ValueError, 'output'):
+                render(path, i16=True)
+            # 32 squares of 1023 fit with a bias of 31, not with 32.
+            for sign in (1, -1):
+                row = [(sq * hidden, sign * 1023) for sq in range(64)]
+                write(row + [(features * hidden, 31)])
+                render(path, i16=True)
+                write(row + [(features * hidden, 32)])
+                with self.assertRaisesRegex(ValueError, 'accumulator'):
+                    render(path, i16=True)
 
     @unittest.skipUnless(PLAY and ENGINE, 'set BOOOT_PLAY_ENGINE, BOOOT_TEST_ENGINE and BOOOT_TEST_NET')
     def test_default_and_restore_match_external_network(self):

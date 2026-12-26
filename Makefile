@@ -5,6 +5,7 @@ NNUE_I16 ?= 1
 GUARDED_FLAGS := -dATOMIC_GUARDED_PLAY
 ifeq ($(NNUE_I16),1)
 GUARDED_FLAGS += -dATOMIC_NNUE_I16
+EMBED_FLAGS := --i16
 endif
 PLAY_FLAGS := -dBOOOT_EMBEDDED_NNUE $(GUARDED_FLAGS)
 ifeq ($(OS),Windows_NT)
@@ -29,7 +30,7 @@ ifeq ($(OPENBENCH_DATAGEN),1)
 	$(FPC) $(FPC_PLATFORM_FLAGS) -B -Mdelphi -Rintel -O2 $(GUARDED_FLAGS) -o"$(EXE)" booot_atomic.dpr
 else
 ifneq ($(strip $(EVALFILE)),)
-	$(PYTHON) embed_nnue.py "$(EVALFILE)"
+	$(PYTHON) embed_nnue.py "$(EVALFILE)" $(EMBED_FLAGS)
 	$(FPC) $(FPC_PLATFORM_FLAGS) -B -Mdelphi -Rintel -O2 $(PLAY_FLAGS) -o"$(EXE)" booot_atomic.dpr
 else
 	$(error OpenBench play requires EVALFILE. Use OPENBENCH_DATAGEN=1 for generic DATAGEN)
@@ -45,7 +46,7 @@ ifeq ($(strip $(EVALFILE)),)
 	$(error The debug build requires EVALFILE)
 endif
 	$(PYTHON) -c "import os; os.makedirs('$(DEBUG_UNITS)', exist_ok=True)"
-	$(PYTHON) embed_nnue.py "$(EVALFILE)"
+	$(PYTHON) embed_nnue.py "$(EVALFILE)" $(EMBED_FLAGS)
 	$(FPC) $(FPC_PLATFORM_FLAGS) -B -Mdelphi -Rintel -O1 -gl -Cr -Sa $(PLAY_FLAGS) -FU"$(DEBUG_UNITS)" -o"$(EXE)" booot_atomic.dpr
 
 # Compile the Pascal tests with the defines of the release, not without any.
