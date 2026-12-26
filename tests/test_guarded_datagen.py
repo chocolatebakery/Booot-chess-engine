@@ -32,11 +32,30 @@ class GuardedDatagenTest(unittest.TestCase):
             header, *games = map(json.loads, lines)
             self.assertEqual(header['guarded_play'], 1)
             self.assertEqual(header['reversible_tt'], 1)
+            self.assertEqual(header['tree_repetition'], 1)
+            self.assertEqual(header['reverse_futility'], 1)
             self.assertEqual(len(games), 8)
             data = (directory / 'worker-0000.bin').read_bytes()
             offset = 0
             for game in games:
+                # Check the result independently of both the JSON label and
+                # the packed byte. Only current-position claims are made.
+                replay = chess.variant.AtomicBoard()
+                result = '*'
+                samples = {s['ply']: s for s in game['positions']}
+                self.assertEqual(len(samples), len(game['positions']))
+                for ply, uci in enumerate(game['moves']):
+                    if ply in samples:
+                        self.assertEqual(samples[ply]['fen'], replay.fen(en_passant='fen'))
+                    replay.push_uci(uci.lower())
+                    outcome = replay.outcome()
+                    result = outcome.result() if outcome else (
+                        '1/2-1/2' if replay.halfmove_clock >= 100 or replay.is_repetition(3) else '*')
+                    if result != '*':
+                        self.assertEqual(ply + 1, len(game['moves']))
+                self.assertEqual(game['result'], result)
                 if game['result'] == '*':
+                    self.assertEqual(len(game['moves']), header['max_plies'])
                     self.assertEqual(game['positions'], [])
                     continue
                 white = {'1-0': 2, '0-1': 0, '1/2-1/2': 1}[game['result']]

@@ -144,6 +144,11 @@ type
   TAtomicCounterMoves = array[-King..King, 0..63] of integer;
   PAtomicCounterMoves = ^TAtomicCounterMoves;
 
+const
+  // Shared by UCI play and both guarded self-play search loops.
+  AtomicDefaultBlastOptions = [abWin, abTreeRep];
+  AtomicDefaultReverseFutility = true;
+
 function AtomicBoootLMPLimit(depth: integer; improving: boolean): integer;
 function AtomicBoootFutilityMargin(depth, ordinal: integer; improving: boolean): integer;
 function AtomicTTEntriesForBudget(bytes: QWord): SizeUInt;

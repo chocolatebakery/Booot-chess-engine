@@ -155,7 +155,7 @@ var board: TBoard; undo: TAtomicUndo; keys: TKeys; historyLength, ply, count, mo
     completed, openingAccepted: boolean; moveList, samples: TStringList; resultText, termination, line: string;
     quietHistory: TAtomicQuietHistory; bulletSamples: array of TAtomicBulletRecord;
 {$IFDEF ATOMIC_GUARDED_PLAY}
-    blast: TAtomicBlastConfig; nmp: TAtomicNMP; lmp, fp: TAtomicMovePruning; iir: TAtomicIIR;
+    blast: TAtomicBlastConfig; rfp: TAtomicRFP; nmp: TAtomicNMP; lmp, fp: TAtomicMovePruning; iir: TAtomicIIR;
 {$ENDIF}
 
   // Opening validation and self-play must use the same search profile.
@@ -170,7 +170,7 @@ var board: TBoard; undo: TAtomicUndo; keys: TKeys; historyLength, ply, count, mo
       true, @quietHistory, false, nil, false, nil, false, false, false,
       nil, nil, false, AtomicMateScore + 1, true
 {$IFDEF ATOMIC_GUARDED_PLAY}
-      , true, nil, @blast, nil, nil, @nmp, @lmp, @fp, nil, nil, @iir,
+      , true, nil, @blast, nil, @rfp, @nmp, @lmp, @fp, nil, nil, @iir,
       nil, nil, nil, nil, nil, nil, egFull
 {$ENDIF}
     );
@@ -200,7 +200,9 @@ var board: TBoard; undo: TAtomicUndo; keys: TKeys; historyLength, ply, count, mo
 begin
 {$IFDEF ATOMIC_GUARDED_PLAY}
   FillChar(blast, SizeOf(blast), 0);
-  blast.Options := [abWin];
+  blast.Options := AtomicDefaultBlastOptions;
+  rfp := Default(TAtomicRFP);
+  rfp.Enabled := AtomicDefaultReverseFutility;
   FillChar(nmp, SizeOf(nmp), 0);
   nmp.Mode := nmOn;
   FillChar(lmp, SizeOf(lmp), 0);
@@ -401,7 +403,10 @@ begin
     ttInfo := '';
     if FSettings.ReversibleTT then ttInfo := ',"reversible_tt":1';
 {$IFDEF ATOMIC_GUARDED_PLAY}
-    if FSettings.UseBoootSearch then ttInfo := ttInfo + ',"guarded_play":1';
+    if FSettings.UseBoootSearch then
+      ttInfo := ttInfo + ',"guarded_play":1,"tree_repetition":' +
+        IntToStr(Ord(abTreeRep in AtomicDefaultBlastOptions)) +
+        ',"reverse_futility":' + IntToStr(Ord(AtomicDefaultReverseFutility));
 {$ENDIF}
     if FSettings.UseGlobalSeeds then seedScheme := 'global-v2' else seedScheme := 'legacy-v1';
     partialName := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.partial', [FId]);

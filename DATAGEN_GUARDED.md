@@ -1,6 +1,55 @@
-# Guarded OpenBench self-play pilot, 26 December 2026
+# Guarded OpenBench self-play
 
-## Why a separate producer
+## Gen02 pilot recommendation, 26 December 2026
+
+Use Gen01 v00 (D79EE229), 3000 soft nodes, 12000 hard nodes and a depth
+cap of 10. Verify the opening at 6000 nodes with a 1000 cp limit. Start with
+one million positions in 20 chunks across the intended workers. Use a fresh
+campaign seed. Check upload throughput, duplicate rates and class balance
+before committing to a production volume. Reserve entire chunks for validation.
+
+The guarded producer now shares the UCI defaults for TreeRepetition and
+ReverseFutility. Both the opening check and self-play use them. A second
+occurrence strictly inside the search tree can score as a draw. The game
+still requires three occurrences for a repetition result. The producer uses
+full windows and stores the move and score of the same completed iteration.
+PartialIteration, aspiration retries and UCI time management stay outside
+the data loop. No sample is kept without a completed iteration.
+
+### Measurements
+
+One local Win64 run per row, 48 attempted games, one thread, JSON and
+Bullet output, seed 2400580966 for paired starts. The old build is 5c8e996.
+Rates extrapolate short runs and include the opening search and rejected games.
+Unique positions count distinct first four FEN fields within each row.
+
+| Producer | Soft / hard / cap | Finished | Records | Unique | Mean depth | Records/hour |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Old | 1500 / 6000 / 7 | 44 | 2234 | 2167 | 5.58 | 1,242,143 |
+| Updated | 1500 / 6000 / 7 | 46 | 2300 | 2187 | 5.36 | 1,371,847 |
+| Updated | 3000 / 12000 / 10 | 48 | 2099 | 2067 | 6.57 | 737,430 |
+| Updated | 5000 / 20000 / 12 | 43 | 2100 | 1991 | 7.46 | 329,520 |
+
+Replayed all 192 games against python-chess, including the 11 unfinished
+games that supplied no samples. All 8733 records matched the Rust Bullet
+converter byte for byte. At the recommended budget the local OpenBench
+adapter delivered 1600 records in 8.69 s with one thread and 4096 in
+7.56 s with four. The single-thread output matched the direct producer
+prefix. These measurements exclude server transfers.
+
+For a stability diagnostic, sample up to five retained positions per old
+game (Python Random seed 92173) and replay their history. Run Gen01 at
+40000 nodes with aspiration and partial iterations disabled. Select earlier
+completed iterations from that same trace under each budget, stopping at
+the first soft limit or last iteration within the hard and depth limits.
+The three budgets agreed with the final move in 137, 154 and 172 of 220
+positions respectively. This measures consistency with a deeper search
+using the same network. Only a training experiment can establish the
+effect on the next network's playing strength.
+
+## Original pilot before TreeRepetition and ReverseFutility
+
+### Why a separate producer
 
 The previous producer at aae173f and the DATAGEN target at 05c1b34 produced identical Bullet bytes on the sample below. The play target at 05c1b34 used different compiler defines and search options. Updating the engine revision alone to that play release would leave self-play on the old profile.
 
@@ -10,7 +59,7 @@ Opening verification and play use the same search settings. They include PVS, qu
 
 For filtered guarded Booot self-play, discard samples in check, capture and promotion decisions, and scores with absolute value at least 32636. Filtering changes what is written, never what is played. Keep WDL from completed games, including draws. Discard all samples of games still unfinished after 250 plies. This avoids inventing labels but can underrepresent long endings. JSON uses White's perspective. Bullet uses the side to move for both score and result. The OpenBench chunk adapter can take a prefix of a finished game's records to meet the exact count. Keep validation chunks separate before shuffling.
 
-## Local verification
+### Local verification
 
 Win64, FPC 3.2.2, Gen01 D79EE229, one thread, 32 attempted games per row, seed 2911646557 with global-v2, 8 or 9 random plies, opening check at 6000 nodes with a 1000 score limit. The comparison uses the same seed across builds. Opening acceptance and later moves may differ. Use a fresh campaign seed for production.
 

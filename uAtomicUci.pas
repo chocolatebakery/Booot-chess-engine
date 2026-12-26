@@ -1859,7 +1859,7 @@ begin
   boootSMP := false;
   boootSharedTT := false;
   matePruning := false;
-  reverseFutility := true;
+  reverseFutility := AtomicDefaultReverseFutility;
   nullMode := nmOn;
   lateMode := DefaultQuietPruning;
   futilityMode := DefaultQuietPruning;
@@ -1896,7 +1896,7 @@ begin
   partialIteration := true;
   endgames := egFull;
   InitAtomicBitbase;
-  blastOptions := [abWin, abTreeRep];
+  blastOptions := AtomicDefaultBlastOptions;
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
   captureVictimWeight := AtomicCaptureVictimWeightDefault;
@@ -1936,13 +1936,13 @@ begin
         SendLine('option name FutilityPruning type combo default ' + QuietNames[DefaultQuietPruning] + ' var off var audit var on');
         SendLine('option name LateMovePruning type combo default ' + QuietNames[DefaultQuietPruning] + ' var off var audit var on');
         SendLine('option name NullMovePruning type combo default on var off var audit var on');
-        SendLine('option name ReverseFutility type check default true');
+        SendLine('option name ReverseFutility type check default ' + LowerCase(BoolToStr(AtomicDefaultReverseFutility, true)));
         SendLine('option name MateDistancePruning type check default false');
         SendLine('option name AtomicEndgames type combo default full var off var bitbase var full');
         SendLine('option name BlastWin type check default true');
         SendLine('option name BlastLMR type check default false');
         SendLine('option name BlastQ type check default false');
-        SendLine('option name TreeRepetition type check default true');
+        SendLine('option name TreeRepetition type check default ' + LowerCase(BoolToStr(abTreeRep in AtomicDefaultBlastOptions, true)));
         SendLine('option name BoootSMP type check default false');
         SendLine('option name BoootSharedTT type check default false');
         SendLine('option name BoootRootBalance type check default false');
