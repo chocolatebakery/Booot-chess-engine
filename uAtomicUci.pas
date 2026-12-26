@@ -1756,6 +1756,8 @@ end;
 {$I booot_embedded.inc}
 {$ENDIF}
 
+const InternalNetIsRandom = {$IFDEF BOOOT_EMBEDDED_NNUE} false {$ELSE} true {$ENDIF};
+
 procedure LoadInternalNetwork(var net: TAtomicNetwork);
 begin
   {$IFDEF BOOOT_EMBEDDED_NNUE}
@@ -1799,7 +1801,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     endgames: TAtomicEndgameMode;
     ending: TAtomicEnding;
     strong, neural: integer;
-    positionValid: boolean;
+    positionValid, randomNet: boolean;
     net, newNet: PAtomicNetwork; filename, error: string; i, valueIndex, captureVictimWeight, paramValue, searchThreads, hashMB: integer;
     accumulator: TAtomicAccumulator; outcome: TAtomicOutcome;
 
@@ -1821,6 +1823,12 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
   begin
     StopWorker(worker);
     ReleaseTables(session);
+  end;
+
+  procedure WarnRandomNet;
+  begin
+    if randomNet then
+      SendLine('info string WARNING: no embedded network, evaluating with random weights; set EvalFile');
   end;
 
 begin
@@ -1875,6 +1883,7 @@ begin
   captureVictimWeight := AtomicCaptureVictimWeightDefault;
   New(net);
   LoadInternalNetwork(net^);
+  randomNet := InternalNetIsRandom;
   positionValid := true;
   try
     FillChar(board, SizeOf(board), 0);
@@ -1942,6 +1951,7 @@ begin
         {$IFDEF BOOOT_EMBEDDED_NNUE}
         SendLine('info string NNUE internal SHA256 ' + EmbeddedDigest);
         {$ENDIF}
+        WarnRandomNet;
         SendLine('option name SearchMode type combo default atomic var atomic var reference');
         SendLine('option name CaptureVictimWeight type spin default 0 min -200 max 200');
         SendLine('uciok');
@@ -2267,6 +2277,7 @@ begin
             LoadInternalNetwork(newNet^);
             Dispose(net);
             net := newNet;
+            randomNet := InternalNetIsRandom;
             {$IFDEF BOOOT_EMBEDDED_NNUE}
             SendLine('info string NNUE internal SHA256 ' + EmbeddedDigest);
             {$ELSE}
@@ -2277,6 +2288,7 @@ begin
           begin
             Dispose(net);
             net := newNet;
+            randomNet := false;
             SendLine('info string NNUE loaded ' + filename);
           end
           else
@@ -2341,6 +2353,7 @@ begin
       else if words[0] = 'go' then
       begin
         StopWorker(worker);
+        WarnRandomNet;
         depthValue := NumberAfter(words, 'depth', AtomicSearchMaxPly);
         if depthValue < 1 then depthValue := 1;
         if depthValue > AtomicSearchMaxPly then depthValue := AtomicSearchMaxPly;

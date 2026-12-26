@@ -1,4 +1,4 @@
-"""Short FENs and rejected positions."""
+"""Short FENs, rejected positions and the missing network warning."""
 import os
 import subprocess
 import unittest
@@ -6,7 +6,10 @@ import unittest
 import chess.variant
 
 ENGINE = os.environ.get('BOOOT_TEST_ENGINE')
+RANDOM_ENGINE = os.environ.get('BOOOT_TEST_RANDOM_ENGINE')  # no embedded net
+NET = os.environ.get('BOOOT_TEST_NET')
 BOARD = 'r3k2r/p1p1p1pp/8/1p1pPp2/8/2N2N2/PPPP1PPP/R1B1K2R'
+WARNING = 'WARNING: no embedded network'
 
 
 def run(engine, *commands):
@@ -45,6 +48,19 @@ class UciInput(unittest.TestCase):
         for recover in ('ucinewgame', good):
             log = run(ENGINE, 'position fen bad', recover, 'go depth 1')
             self.assertRegex(log[-1], '^bestmove [a-h]')
+
+    def test_embedded_network_has_no_warning(self):
+        self.assertFalse(any(WARNING in x for x in run(ENGINE, 'uci', 'go depth 1')))
+
+    @unittest.skipUnless(RANDOM_ENGINE and NET, 'set BOOOT_TEST_RANDOM_ENGINE and BOOOT_TEST_NET')
+    def test_missing_network_warns(self):
+        log = run(RANDOM_ENGINE, 'uci', 'isready')
+        self.assertLess(next(i for i, x in enumerate(log) if WARNING in x), log.index('uciok'))
+        self.assertTrue(any(WARNING in x for x in run(RANDOM_ENGINE, 'go depth 1')))
+        load = 'setoption name EvalFile value '
+        self.assertFalse(any(WARNING in x for x in run(RANDOM_ENGINE, load + NET, 'go depth 1')))
+        self.assertTrue(any(WARNING in x for x in run(RANDOM_ENGINE, load + 'missing.nnue', 'go depth 1')))
+        self.assertTrue(any(WARNING in x for x in run(RANDOM_ENGINE, load + NET, load + '<internal>', 'go depth 1')))
 
 
 if __name__ == '__main__':
