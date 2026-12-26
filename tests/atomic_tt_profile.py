@@ -28,7 +28,8 @@ def instrument(dest):
     s = path.read_text(encoding='utf-8-sig')
     # Copy the actual option checks and bound predicate. The real probe below
     # still decides whether to cut. Assert agreement at every measured node.
-    config = s[s.index('(entry^.Quiescence <>'):s.index(' then Exit;\n  if (entry^.Depth <> depth)')]
+    start = s.index('(entry^.Quiescence <>')
+    config = s[start:s.index(' then Exit;', start)]
     bound = s[s.index('(entry^.Bound = 1) or'):s.index(';\n  if Result and (entry^.ScoreAge')]
     marker = 'function ProbeScore('
     s = replace(s, '\nimplementation\n', '''
@@ -92,7 +93,7 @@ begin
   if entry^.Bound = 0 then mask := 64
   else
   begin
-    if entry^.HistoryHash <> ScoreHistoryHash(state, board.Rule50) then Inc(mask, 1);
+    if entry^.HistoryHash <> EvaluationHash(state, board.Rule50) then Inc(mask, 1);
     if entry^.Rule50 <> board.Rule50 then Inc(mask, 2);
     if {config} then Inc(mask, 4);
     score := FromTableScore(entry^.Score, ply);
@@ -134,11 +135,11 @@ begin
 end;
 
 ''' + marker)
-    s = replace(s, '  entry^.HistoryHash := ScoreHistoryHash(state, board.Rule50);', '''
+    s = replace(s, '  entry^.HistoryHash := EvaluationHash(state, board.Rule50);', '''
   if Length(Suffix) <> Length(state.MoveTable^.Entries) then
     SetLength(Suffix, Length(state.MoveTable^.Entries));
   Suffix[index] := SuffixHash(state, board.Rule50);
-  entry^.HistoryHash := ScoreHistoryHash(state, board.Rule50);''')
+  entry^.HistoryHash := EvaluationHash(state, board.Rule50);''')
     s = replace(s, '    defend, hasWin,', '    mask, storedMove: integer;\n    defend, hasWin,')
     s = replace(s, '  if ProbeScore(board, depth, ply, alpha, beta, state, value) then Exit(value);',
                 '''  MeasureProbe(board, depth, ply, alpha, beta, state, mask, storedMove);

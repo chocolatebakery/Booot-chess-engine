@@ -1,5 +1,37 @@
 # Singular extensions in Booot-Atomic
 
+## Gen01 v00 decision
+
+[OpenBench test 22](https://booot-bench.duckdns.org/test/22/) varied
+`BoootSingular` with `BoootIIR=on` and `AtomicEndgames=full` on both sides.
+The candidate scored 197 wins, 216 losses and 77 draws across 245 official
+pairs. Counts [14, 23, 179, 26, 3] reproduce the LLR of −3.0940, below
+the −2.9444 boundary for [0, 20] nElo. The Elo estimate was −13.48
+(95% interval −28.47 to +1.47). Keep singular extensions disabled.
+
+All 514 archived games replayed with matching outcomes. The archive had
+257 complete opening pairs, 12 more than the official count. The following
+means use the first move out of book in each archived game.
+
+| BoootSingular | Depth | Time (ms) | Nodes |
+|---|---:|---:|---:|
+| Off | 9.14 | 640.81 | 248,925 |
+| On | 8.49 | 728.59 | 273,459 |
+
+With extensions, the engine completed fewer iterations in 153 pairs,
+more in 15 and the same number in 89. Both worker result groups showed
+the same direction for mean depth and time. Depth measures the completed
+root iteration. Individual extended lines can reach farther.
+
+A separate depth 8 run on 24 general positions with 16 MiB hash and
+`ucinewgame` before each search increased total nodes from 4,292,342
+to 5,578,392 (+30.0%). Exclusion searches used 346,927 nodes across
+1,683 attempts. The engine extended 409 times and changed its best move
+in seven positions. The measurements do not isolate the cause of the
+match result or the interaction with IIR.
+
+## Earlier v17 measurements
+
 December 23, 2026. [previous reference](SEARCH_TTMOVE_20261223.md) is in `checkpoint/pre-booot-singular-20261223`, commit `c43582d`. The Win64 executable is in `build/search_singular/candidate/booot_atomic.exe`, SHA-256 `c0affe435f11c1f433a12c7b7c581f9896a14ef96ad590e927d958ec7c11c59a`.
 
 **Decision of 24 of December 2026 — keep `BoootSingular=off`.** SPRT with v17 to 5+0.1 accepted H0 after 420 pairs. The extension marked 46.90% and the search reached a lower average depth in the first decision out of the book. We've preserved all three experimental modes. The reference holds `BoootTime=true`, `BoootIIR=off` and `BoootTTMove=false`.
