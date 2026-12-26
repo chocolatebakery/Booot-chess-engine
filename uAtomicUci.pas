@@ -1923,6 +1923,7 @@ begin
         SendLine('option name BlastWin type check default true');
         SendLine('option name BlastLMR type check default false');
         SendLine('option name BlastQ type check default false');
+        SendLine('option name TreeRepetition type check default false');
         SendLine('option name BoootSMP type check default false');
         SendLine('option name BoootSharedTT type check default false');
         SendLine('option name BoootRootBalance type check default false');
@@ -2019,13 +2020,14 @@ begin
       else if (words[0] = 'setoption') and (words.Count = 5) and
               (words[1] = 'name') and (LowerCase(words[3]) = 'value') and
               ((LowerCase(words[2]) = 'blastwin') or (LowerCase(words[2]) = 'blastlmr') or
-               (LowerCase(words[2]) = 'blastq')) and
+               (LowerCase(words[2]) = 'blastq') or (LowerCase(words[2]) = 'treerepetition')) and
               ((LowerCase(words[4]) = 'true') or (LowerCase(words[4]) = 'false')) then
       begin
         InvalidateTables;
         if LowerCase(words[2]) = 'blastwin' then blastOption := abWin
         else if LowerCase(words[2]) = 'blastlmr' then blastOption := abLMR
-        else blastOption := abQ;
+        else if LowerCase(words[2]) = 'blastq' then blastOption := abQ
+        else blastOption := abTreeRep;
         if LowerCase(words[4]) = 'true' then Include(blastOptions, blastOption)
         else Exclude(blastOptions, blastOption);
       end

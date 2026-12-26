@@ -25,16 +25,20 @@ function AtomicRepetitionKey(var board: TBoard): Int64;
 function AtomicOutcomeWithHistory(var board: TBoard; claimDraw: boolean;
   const previousKeys: array of Int64): TAtomicOutcome;
 // Outside check only. False means normal adjudication is still required.
-function AtomicProvenOngoing(const board: TBoard; const previousKeys: array of Int64): boolean;
+function AtomicProvenOngoing(const board: TBoard; const previousKeys: array of Int64;
+  treeStart: integer = High(integer)): boolean;
 // Reuse the legal list when the caller must also search the position.
 function AtomicOutcomeWithLegalMoves(var board: TBoard; claimDraw: boolean;
   const previousKeys: array of Int64; var moves: TMoveList; out count: integer): TAtomicOutcome;
 // For ongoing positions, return the key computed before any root restriction.
 // In check use amsLegal. amsDeferredQuiets requires a king safety check
 // after making each quiet move. All three scopes include every legal EP.
+// A search may count one recurrence of the keys from treeStart onwards as a
+// draw. Game results and data generation keep the default and need three.
 function AtomicSearchOutcome(var board: TBoard; claimDraw: boolean;
   const previousKeys: array of Int64; var moves: TMoveList; out count: integer;
-  out key: Int64; scope: TAtomicMoveScope = amsLegal): TAtomicOutcome;
+  out key: Int64; scope: TAtomicMoveScope = amsLegal;
+  treeStart: integer = High(integer)): TAtomicOutcome;
 // Invoke the evaluator only when no terminal result has been found.
 function AtomicScorePosition(var board: TBoard; ply: integer; claimFiftyMove: boolean;
   evaluator: TAtomicEvaluator; context: Pointer; out outcome: TAtomicOutcome): integer;
@@ -194,32 +198,38 @@ begin
   Result := AtomicSearchOutcome(board, claimDraw, previousKeys, moves, count, key);
 end;
 
-function Repeated(key: Int64; const previousKeys: array of Int64; claimDraw: boolean): boolean; inline;
+function Repeated(key: Int64; const previousKeys: array of Int64; claimDraw: boolean;
+  treeStart: integer): boolean; inline;
 var i, repeats: integer;
 begin
   repeats := 0;
   for i := 0 to High(previousKeys) do
-    if previousKeys[i] = key then Inc(repeats);
+    if previousKeys[i] = key then
+    begin
+      if claimDraw and (i >= treeStart) then Exit(true);
+      Inc(repeats);
+    end;
   Result := (repeats >= 4) or (claimDraw and (repeats >= 2));
 end;
 
-function AtomicProvenOngoing(const board: TBoard; const previousKeys: array of Int64): boolean;
+function AtomicProvenOngoing(const board: TBoard; const previousKeys: array of Int64;
+  treeStart: integer): boolean;
 begin
   // A legal pawn push also rules out insufficient material. En passant
   // needs the normal legal list to canonicalize the repetition key.
   Result := (board.KingSq[White] <> NonSq) and (board.KingSq[Black] <> NonSq) and
     (board.Rule50 < 100) and (board.EnPassSq = NonSq) and AtomicFreePawnPush(board) and
-    not Repeated(board.Key, previousKeys, true);
+    not Repeated(board.Key, previousKeys, true, treeStart);
 end;
 
 function AtomicSearchOutcome(var board: TBoard; claimDraw: boolean;
   const previousKeys: array of Int64; var moves: TMoveList; out count: integer;
-  out key: Int64; scope: TAtomicMoveScope): TAtomicOutcome;
+  out key: Int64; scope: TAtomicMoveScope; treeStart: integer): TAtomicOutcome;
 begin
   Result := AtomicOutcomeAndMoves(board, claimDraw, moves, count, scope);
   if Result <> aoOngoing then Exit;
   key := RepetitionKeyWithMoves(board, moves, count);
-  if Repeated(key, previousKeys, claimDraw) then Result := aoRepetition;
+  if Repeated(key, previousKeys, claimDraw, treeStart) then Result := aoRepetition;
 end;
 
 function AtomicOutcomeWithHistory(var board: TBoard; claimDraw: boolean;
