@@ -35,3 +35,23 @@ else
 	$(error OpenBench play requires EVALFILE. Use OPENBENCH_DATAGEN=1 for generic DATAGEN)
 endif
 endif
+
+# Units go to a private folder so that a checked build never mixes with -O2.
+# Overflow checks stay off because hashing and seeding rely on wraparound.
+DEBUG_UNITS ?= debug_units
+.PHONY: debug
+debug:
+ifeq ($(strip $(EVALFILE)),)
+	$(error The debug build requires EVALFILE)
+endif
+	$(PYTHON) -c "import os; os.makedirs('$(DEBUG_UNITS)', exist_ok=True)"
+	$(PYTHON) embed_nnue.py "$(EVALFILE)"
+	$(FPC) $(FPC_PLATFORM_FLAGS) -B -Mdelphi -Rintel -O1 -gl -Cr -Sa $(PLAY_FLAGS) -FU"$(DEBUG_UNITS)" -o"$(EXE)" booot_atomic.dpr
+
+# Compile the Pascal tests with the defines of the release, not without any.
+.PHONY: test
+test:
+ifeq ($(strip $(EVALFILE)),)
+	$(error The Pascal tests require EVALFILE)
+endif
+	$(PYTHON) tests/run_pascal.py "$(EVALFILE)" --fpc "$(FPC)" --flags="$(GUARDED_FLAGS)"

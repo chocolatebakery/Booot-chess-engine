@@ -476,10 +476,21 @@ begin
 end;
 
 procedure CheckQuietPruning(futility: boolean);
+const
+  // The play profile of OpenBench #24 protects only checks and moves that
+  // threaten a blast. It prunes at depth one and does not generate replies.
+  // Null windows below a protected node can therefore still have candidates.
+  Guarded = {$IFDEF ATOMIC_GUARDED_PLAY}true{$ELSE}false{$ENDIF};
 var stats: TAtomicQuietPruning; late, fp: PAtomicQuietPruning;
     tag: string; savedNet: PAtomicNetwork;
     history: TAtomicQuietHistory; undo: TAtomicUndo; i: SizeInt;
     r, baseline: TAtomicSearchResult; repeatKey: Int64;
+
+  // Quiets protected only by the conservative profile.
+  procedure RequireConservative(const reason: string);
+  begin
+    Require((visited = not Guarded) and (stats.Candidates > 0), tag + reason);
+  end;
 
   // Make a selected quiet the last move in the list and observe whether
   // its child is actually entered. The large beta prevents early cutoffs.
@@ -569,19 +580,19 @@ begin
     and (r.Nodes < baseline.Nodes), 'ordinary late quiet');
   Target('g1f3', 'b8c6');
   r := Run(lmOn, [repeatKey, repeatKey]);
-  Require(visited, tag + ' must keep a repetition');
+  RequireConservative(' repetition');
   Target('g1f3', 'b8c6');
   r := Run(lmOn, [], 2);
-  Require(visited and (stats.Candidates = 0), tag + ' last ply');
+  Require((visited = not Guarded) and ((stats.Candidates > 0) = Guarded), tag + ' last ply');
   Target('g1f3', 'b8c6');
   r := Run(lmOn, [], 3, -Infinity, Infinity);
-  Require(visited and (stats.Candidates = 0), tag + ' PV window');
+  Require(visited and (Guarded or (stats.Candidates = 0)), tag + ' PV window');
   Target('g1f3', 'b8c6');
   r := Run(lmOn, [], 3, -AtomicMateScore + 1, -AtomicMateScore + 2);
-  Require(visited and (stats.Candidates = 0), tag + ' mate window');
+  Require(visited and (Guarded or (stats.Candidates = 0)), tag + ' mate window');
   Target('g1f3', 'e7e5');
   r := Run(lmOn, []);
-  Require(visited and (stats.Candidates > 0), tag + ' offered pawn');
+  RequireConservative(' offered pawn');
   Require(AtomicTryUciMove('g1f3', board, undo) and AtomicTryUciMove('g8f6', board, undo), tag + ' setup');
   Target('a2a3', 'f6g4');
   r := Run(lmOn, []);
@@ -591,17 +602,20 @@ begin
   Require(AtomicTryUciMove('g1f3', board, undo) and AtomicTryUciMove('a7a6', board, undo), tag + ' defence');
   Target('f3g5', 'f7f6');
   r := Run(lmOn, []);
-  Require(visited and (stats.Candidates = 0), tag + ' blast defence');
+  // The play profile may skip a defence, but only after another one has
+  // held. A pruned node must never report the explosion as forced.
+  Require(Abs(r.Score) < AtomicMateScore - AtomicSearchMaxPly, tag + ' false forced blast');
+  Require((Guarded and (stats.Candidates > 0)) or (visited and (stats.Candidates = 0)), tag + ' blast defence');
   SetBoard('rnbqkbnr/ppp1pppp/8/3p4/5N2/8/PPPPPPPP/RNBQKB1R w KQkq - 0 1', board);
   AtomicRefresh(board);
   Target('h2h3', 'b8c6');
   r := Run(lmOn, []);
-  Require(visited and (stats.Candidates > 0), tag + ' collateral sacrifice via f4d5');
+  RequireConservative(' collateral sacrifice via f4d5');
   SetBoard('rnbqkbnr/pppppppp/8/1P6/8/8/P1PPPPPP/RNBQKBNR w KQkq - 0 1', board);
   AtomicRefresh(board);
   Target('h2h3', 'c7c5');
   r := Run(lmOn, []);
-  Require(visited and (stats.Candidates > 0), tag + ' en passant via b5c6');
+  RequireConservative(' en passant via b5c6');
   SetBoard('rnbqkbnr/pppp1ppp/4p3/8/8/3P4/PPP1PPPP/RNBQKBNR w KQkq - 0 1', board);
   AtomicRefresh(board);
   Target('h2h3', 'f8b4');

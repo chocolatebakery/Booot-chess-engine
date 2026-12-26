@@ -37,6 +37,10 @@ with 16-bit NNUE accumulators. Use `NNUE_I16=0` for networks outside the
 16-bit bounds. The second command builds the existing generic producer
 with runtime network loading and its own search settings.
 
+`make test EVALFILE=...` builds the Pascal tests with the release defines and
+runs them. `make debug EXE=booot_debug EVALFILE=...` builds a play engine with
+range checks, assertions and line numbers.
+
 ### Bench signature
 
 `booot_play bench` searches 20 fixed positions at depth 8 with the default
