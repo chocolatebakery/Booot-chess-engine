@@ -23,7 +23,8 @@ const
 
 type
   TAtomicRootResearch = procedure of object;
-  TAtomicBlastOption = (abWin, abLMR, abQ);
+  // abCapture keeps losing captures that check or threaten a blast.
+  TAtomicBlastOption = (abWin, abLMR, abQ, abCapture);
   TAtomicBlastOptions = set of TAtomicBlastOption;
   TAtomicBlastConfig = record
     Options: TAtomicBlastOptions;
@@ -1554,6 +1555,9 @@ var moves, oldQuiet, oldCaptures: TMoveList;
     fpGap, fpMargin, ordinal, probScore, probMove, strong: integer;
     probCandidate: boolean;
     lateCandidate, fpCandidate, quietImproving: boolean;
+{$IFDEF ATOMIC_GUARDED_PLAY}
+    pruneCapture: boolean;
+{$ENDIF}
 begin
   if depth <= 0 then Exit(AtomicFV(board, depth, ply, alpha, beta, state));
   if not EnterNode(ply, state) then Exit(0);
@@ -1691,10 +1695,11 @@ begin
     if state.TrackPath then state.Path.Moves[ply] := move;
 {$IFDEF ATOMIC_GUARDED_PLAY}
     // Only prune later non-promotion captures in a shallow null window.
-    if (depth <= 4) and not inCheck and (searched > 0) and (move <> hashMove) and
+    pruneCapture := (depth <= 4) and not inCheck and (searched > 0) and (move <> hashMove) and
        (beta = alpha + 1) and (Result > -AtomicMateScore + AtomicSearchMaxPly) and
        ((move and CapPromoFlag) = CaptureFlag) and
-       (AtomicCaptureGain(move, board) < -83 * depth) then Continue;
+       (AtomicCaptureGain(move, board) < -83 * depth);
+    if pruneCapture and not (abCapture in state.BlastOptions) then Continue;
 {$ENDIF}
     if (state.Continuation <> nil) or (state.CounterMoves <> nil) then
       AtomicRecordMoveContext(state.Contexts[ply], board, move, inCheck);
@@ -1707,6 +1712,14 @@ begin
       AtomicUnmakeMove(board, undo);
       Continue;
     end;
+{$IFDEF ATOMIC_GUARDED_PLAY}
+    // Material says nothing about an exposed king, as in CanPruneQuiet.
+    if pruneCapture and (board.CheckersBB = 0) and not AtomicUnderBlastThreat(board) then
+    begin
+      AtomicUnmakeMove(board, undo);
+      Continue;
+    end;
+{$ENDIF}
     lateCandidate := false;
     fpCandidate := false;
     if (lmpLimit > 0) or (fpGap > 0) then
