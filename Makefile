@@ -2,10 +2,11 @@
 FPC ?= fpc
 # Match OpenBench #24 for play. Use NNUE_I16=0 for wider networks.
 NNUE_I16 ?= 1
-PLAY_FLAGS := -dBOOOT_EMBEDDED_NNUE -dATOMIC_GUARDED_PLAY
+GUARDED_FLAGS := -dATOMIC_GUARDED_PLAY
 ifeq ($(NNUE_I16),1)
-PLAY_FLAGS += -dATOMIC_NNUE_I16
+GUARDED_FLAGS += -dATOMIC_NNUE_I16
 endif
+PLAY_FLAGS := -dBOOOT_EMBEDDED_NNUE $(GUARDED_FLAGS)
 ifeq ($(OS),Windows_NT)
 PYTHON ?= python
 else
@@ -25,7 +26,7 @@ endif
 .PHONY: all
 all:
 ifeq ($(OPENBENCH_DATAGEN),1)
-	$(FPC) $(FPC_PLATFORM_FLAGS) -B -Mdelphi -Rintel -O2 -o"$(EXE)" booot_atomic.dpr
+	$(FPC) $(FPC_PLATFORM_FLAGS) -B -Mdelphi -Rintel -O2 $(GUARDED_FLAGS) -o"$(EXE)" booot_atomic.dpr
 else
 ifneq ($(strip $(EVALFILE)),)
 	$(PYTHON) embed_nnue.py "$(EVALFILE)"

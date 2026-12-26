@@ -9,7 +9,7 @@ procedure AtomicDatagenMain;
 implementation
 
 uses Classes, SysUtils, uBoard, uBitBoards, uAtomicBoard, uAtomicOutcome,
-  uAtomicNNUE, uAtomicSearch, uAtomicSearchAdvanced, uAtomicBullet;
+  uAtomicNNUE, uAtomicSearch, uAtomicSearchAdvanced, uAtomicBullet, uAtomicBitbase, uAtomicEndgame;
 
 {$IFDEF MSWINDOWS}
 function BCryptGenRandom(algorithm, buffer: Pointer; length, flags: Cardinal): LongInt; stdcall;
@@ -154,7 +154,61 @@ var board: TBoard; undo: TAtomicUndo; keys: TKeys; historyLength, ply, count, mo
     resultAtDepth: TAtomicSearchResult; rng, gameSeed: Cardinal; nodesUsed, remaining: Int64;
     completed, openingAccepted: boolean; moveList, samples: TStringList; resultText, termination, line: string;
     quietHistory: TAtomicQuietHistory; bulletSamples: array of TAtomicBulletRecord;
+{$IFDEF ATOMIC_GUARDED_PLAY}
+    blast: TAtomicBlastConfig; nmp: TAtomicNMP; lmp, fp: TAtomicMovePruning; iir: TAtomicIIR;
+{$ENDIF}
+
+  // Opening validation and self-play must use the same search profile.
+  function SearchIteration: TAtomicSearchResult;
+  begin
+    if not FSettings.UseBoootSearch then
+      Exit(AtomicAdvancedSearch(board, depth, remaining,
+        Slice(keys, historyLength), nil, nil, FNet, nil, nil, false, [], true, true, table));
+    Result := AtomicAdvancedSearch(board, depth, remaining,
+      Slice(keys, historyLength), nil, nil, FNet, nil, nil, false, [], true, true, table,
+      AtomicCaptureVictimWeightDefault, -AtomicMateScore - 1, true, nil,
+      true, @quietHistory, false, nil, false, nil, false, false, false,
+      nil, nil, false, AtomicMateScore + 1, true
+{$IFDEF ATOMIC_GUARDED_PLAY}
+      , true, nil, @blast, nil, nil, @nmp, @lmp, @fp, nil, nil, @iir,
+      nil, nil, nil, nil, nil, nil, egFull
+{$ENDIF}
+    );
+  end;
+
+  function KeepSample: boolean;
+  begin
+    if not FSettings.FilterNoisy then Exit(true);
+    if (move and CapPromoFlag) <> 0 then Exit(false);
+{$IFDEF ATOMIC_GUARDED_PLAY}
+    if FSettings.UseBoootSearch then
+      Exit((Abs(score) < AtomicMateScore - AtomicSearchMaxPly) and
+        not AtomicInCheck(board.SideToMove, board));
+{$ENDIF}
+    Result := true;
+  end;
+
+  procedure BeginDecision;
+  begin
+    if not FSettings.UseBoootSearch then Exit;
+    FillChar(quietHistory, SizeOf(quietHistory), 0);
+{$IFDEF ATOMIC_GUARDED_PLAY}
+    AtomicTTNewSearch(table);
+{$ENDIF}
+  end;
+
 begin
+{$IFDEF ATOMIC_GUARDED_PLAY}
+  FillChar(blast, SizeOf(blast), 0);
+  blast.Options := [abWin];
+  FillChar(nmp, SizeOf(nmp), 0);
+  nmp.Mode := nmOn;
+  FillChar(lmp, SizeOf(lmp), 0);
+  lmp.Mode := lmOn;
+  fp := lmp;
+  FillChar(iir, SizeOf(iir), 0);
+  iir.Mode := lmOn;
+{$ENDIF}
   if FSettings.UseGlobalSeeds then
     gameSeed := Cardinal(((QWord(FSettings.Seed) + QWord(gameId) * 2654435761) mod QWord($FFFFFFFF)) + 1)
   else
@@ -212,20 +266,12 @@ begin
         completed := false;
         completedDepth := 0;
         score := 0;
-        FillChar(quietHistory, SizeOf(quietHistory), 0);
+        BeginDecision;
         for depth := 1 to FSettings.Depth do
         begin
           remaining := FSettings.OpeningNodes - nodesUsed;
           if remaining <= 0 then Break;
-          if FSettings.UseBoootSearch then
-            resultAtDepth := AtomicAdvancedSearch(board, depth, remaining,
-              Slice(keys, historyLength), nil, nil, FNet, nil, nil, false, [], true, true, table,
-              AtomicCaptureVictimWeightDefault, -AtomicMateScore - 1, true, nil,
-              true, @quietHistory, false, nil, false, nil, false, false, false,
-              nil, nil, false, AtomicMateScore + 1, true)
-          else
-            resultAtDepth := AtomicAdvancedSearch(board, depth, remaining,
-              Slice(keys, historyLength), nil, nil, FNet, nil, nil, false, [], true, true, table);
+          resultAtDepth := SearchIteration;
           Inc(nodesUsed, resultAtDepth.Nodes);
           if not resultAtDepth.Complete then Break;
           score := resultAtDepth.Score;
@@ -258,21 +304,13 @@ begin
         completed := false;
         completedDepth := 0;
         nodesUsed := 0;
-        if FSettings.UseBoootSearch then FillChar(quietHistory, SizeOf(quietHistory), 0);
+        BeginDecision;
         for depth := 1 to FSettings.Depth do
         begin
           if completed and (nodesUsed >= FSettings.SoftNodes) then Break;
           remaining := FSettings.Nodes - nodesUsed;
           if remaining <= 0 then Break;
-          if FSettings.UseBoootSearch then
-            resultAtDepth := AtomicAdvancedSearch(board, depth, remaining,
-              Slice(keys, historyLength), nil, nil, FNet, nil, nil, false, [], true, true, table,
-              AtomicCaptureVictimWeightDefault, -AtomicMateScore - 1, true, nil,
-              true, @quietHistory, false, nil, false, nil, false, false, false,
-              nil, nil, false, AtomicMateScore + 1, true)
-          else
-            resultAtDepth := AtomicAdvancedSearch(board, depth, remaining,
-              Slice(keys, historyLength), nil, nil, FNet, nil, nil, false, [], true, true, table);
+          resultAtDepth := SearchIteration;
           Inc(nodesUsed, resultAtDepth.Nodes);
           if bestMove = 0 then bestMove := resultAtDepth.Move;
           if not resultAtDepth.Complete then Break;
@@ -283,7 +321,7 @@ begin
         end;
         if bestMove = 0 then raise Exception.Create('search returned no move in a nonterminal position');
         move := bestMove;
-        if completed and (not FSettings.FilterNoisy or ((move and CapPromoFlag) = 0)) then
+        if completed and KeepSample then
         begin
           if FSettings.WriteBullet then
           begin
@@ -362,6 +400,9 @@ begin
     if FSettings.UseBoootSearch then searchModeName := 'booot' else searchModeName := 'legacy';
     ttInfo := '';
     if FSettings.ReversibleTT then ttInfo := ',"reversible_tt":1';
+{$IFDEF ATOMIC_GUARDED_PLAY}
+    if FSettings.UseBoootSearch then ttInfo := ttInfo + ',"guarded_play":1';
+{$ENDIF}
     if FSettings.UseGlobalSeeds then seedScheme := 'global-v2' else seedScheme := 'legacy-v1';
     partialName := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.partial', [FId]);
     finalName := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d.jsonl', [FId]);
@@ -379,6 +420,11 @@ begin
     validationFinal := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d-validation.bin', [FId]);
     statsPartial := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d-stats.partial', [FId]);
     statsFinal := IncludeTrailingPathDelimiter(FSettings.OutputDir) + Format('worker-%.4d-stats.json', [FId]);
+{$IFDEF ATOMIC_GUARDED_PLAY}
+    if FSettings.UseBoootSearch then
+      table := AtomicTTCreateBytes(16 * 1024 * 1024, true, FSettings.ReversibleTT, dtAll, true)
+    else
+{$ENDIF}
     table := AtomicTTCreateBytes(QWord(AtomicMoveTableSize) * SizeOf(TAtomicMoveEntry),
       false, FSettings.ReversibleTT);
     try
@@ -585,6 +631,9 @@ begin
     try
       if not AtomicNNLoad(settings.NetFile, net^, error) then raise Exception.Create('network: ' + error);
       Writeln('Datagen seed: ', settings.Seed);
+{$IFDEF ATOMIC_GUARDED_PLAY}
+      if settings.UseBoootSearch then InitAtomicBitbase;
+{$ENDIF}
       SetLength(workers, settings.Threads);
       for i := 0 to High(workers) do workers[i] := TWorker.Create(i, settings, net);
       for i := 0 to High(workers) do workers[i].Start;

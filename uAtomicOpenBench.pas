@@ -134,6 +134,9 @@ begin
         AddArg(proc, '--format', 'bullet');
         AddArg(proc, '--split-by-game', 'false');
         AddArg(proc, '--search-mode', 'booot');
+{$IFDEF ATOMIC_GUARDED_PLAY}
+        AddArg(proc, '--reversible-tt', 'true');
+{$ENDIF}
         AddArg(proc, '--random-plies', '8');
         AddArg(proc, '--random-plies-jitter', 'true');
         AddArg(proc, '--filter-noisy', 'true');
