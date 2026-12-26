@@ -70,18 +70,26 @@ begin
 end;
 
 procedure CheckRepetition(const line: string; draw: boolean);
-var p: TPosition; result, warm: TAtomicSearchResult; table: PAtomicMoveTable;
+var p: TPosition; result, warm: TAtomicSearchResult; table: PAtomicMoveTable; last: string;
 begin
   Setup(p, line);
+  Require((AtomicOutcomeWithHistory(p.Board, true, p.Keys) = aoRepetition) = draw,
+    'claimable repetition ' + line);
+  // Nobody has claimed yet, so the root itself always needs a real search.
   result := Solve(p, '', 2, nil);
-  Require((result.Outcome = aoRepetition) = draw, 'repetition ' + line);
-  if draw then Require(result.Score = 0, 'nonzero draw');
+  Require((result.Outcome = aoOngoing) and (result.Move <> 0) and (result.Nodes > 1),
+    'root must search ' + line);
+  // The move that completes the repetition is a draw for its parent.
+  last := Copy(line, Length(line) - 3, 4);
+  Setup(p, Copy(line, 1, Length(line) - 5));
+  result := Solve(p, last, 2, nil);
+  Require(((result.Nodes = 1) and (result.Score = 0)) = draw, 'repetition ' + line);
   table := AtomicTTCreateBytes(1024 * 1024, false, true);
   Setup(p, '');
   Solve(p, '', 2, table);
-  Setup(p, line);
-  warm := Solve(p, '', 2, table);
-  Require((warm.Outcome = result.Outcome) and (warm.Score = result.Score), 'warm repetition');
+  Setup(p, Copy(line, 1, Length(line) - 5));
+  warm := Solve(p, last, 2, table);
+  Require(warm.Score = result.Score, 'warm repetition');
   AtomicTTFree(table);
 end;
 

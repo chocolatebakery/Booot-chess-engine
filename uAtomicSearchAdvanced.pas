@@ -2123,7 +2123,10 @@ begin
     if not state.ReversibleTT or (state.HistoryLength - i <= board.Rule50) then
       state.HistoryHash := NextHistoryHash(state.HistoryHash, previousKeys[i]);
   end;
-  outcome := AtomicSearchOutcome(board, true, previousKeys, moves, count, repetitionKey);
+  // The game goes on until somebody claims a draw, so a claimable root still
+  // needs a real move. Only forced endings stop here. Children keep scoring
+  // claimable draws as zero.
+  outcome := AtomicSearchOutcome(board, false, previousKeys, moves, count, repetitionKey);
   Result.Outcome := outcome;
   if outcome <> aoOngoing then
   begin

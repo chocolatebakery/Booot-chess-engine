@@ -183,7 +183,8 @@ begin
      ((net = nil) and not Assigned(evaluator)) then Exit;
   state.HistoryLength := Length(previousKeys);
   for i := 0 to High(previousKeys) do state.History[i] := previousKeys[i];
-  outcome := AtomicSearchOutcome(board, true, previousKeys, moves, count, repetitionKey);
+  // As in the main search, a claimable draw does not end the game at the root.
+  outcome := AtomicSearchOutcome(board, false, previousKeys, moves, count, repetitionKey);
   Result.Outcome := outcome;
   if outcome <> aoOngoing then
   begin

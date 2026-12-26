@@ -905,7 +905,7 @@ begin
   sumGroups := 0;
   bestMove := 0;
   totalNodes := 0;
-  outcome := AtomicOutcomeWithLegalMoves(FBoard, true, FKeys, rootMoves, count);
+  outcome := AtomicOutcomeWithLegalMoves(FBoard, false, FKeys, rootMoves, count);
   if outcome <> aoOngoing then
   begin
     BeginIteration(1);
@@ -1539,7 +1539,7 @@ begin
   ReportStop(totalNodes);
   // A stop can arrive before depth 1 starts: still produce a legal move when
   // one exists, without evaluating a terminal position.
-  if (bestMove = 0) and (AtomicOutcomeWithHistory(FBoard, true, FKeys) = aoOngoing) then
+  if (bestMove = 0) and (AtomicOutcomeWithHistory(FBoard, false, FKeys) = aoOngoing) then
   begin
     if FAdvanced then
       resultAtDepth := AtomicAdvancedSearch(FBoard, 1, 1, FKeys, nil, nil,
@@ -1553,8 +1553,8 @@ begin
   end;
   if bestMove = 0 then
   begin
-    outcome := AtomicOutcomeWithLegalMoves(FBoard, true, FKeys, fallbackMoves, count);
-    if outcome in [aoInsufficientMaterial, aoFiftyMove, aoSeventyFiveMove, aoRepetition] then
+    outcome := AtomicOutcomeWithLegalMoves(FBoard, false, FKeys, fallbackMoves, count);
+    if outcome in [aoInsufficientMaterial, aoSeventyFiveMove, aoRepetition] then
       bestMove := FirstAllowedRootMove(fallbackMoves, count, FRestrictRoot, FAllowedMoves);
   end;
   if bestMove = 0 then SendLine('bestmove 0000')
