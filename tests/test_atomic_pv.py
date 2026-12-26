@@ -40,7 +40,12 @@ def replay(position, row):
             test.push_uci(move)
         lines.append(pv)
     if lines and lines[-1] and lines[-1][0] != row['bestmove']:
-        raise AssertionError((lines[-1], row['bestmove']))
+        # A proven root improvement can supersede the last complete PV.
+        # Require the explicit notice for this depth and both exact moves.
+        notice = (f"info string partial iteration {int(fields[2]) + 1} "
+                  f"prefers {row['bestmove']} to {lines[-1][0]}")
+        if notice not in row['log'] or chess.Move.from_uci(row['bestmove']) not in board.legal_moves:
+            raise AssertionError((lines[-1], row['bestmove']))
     return lines
 
 

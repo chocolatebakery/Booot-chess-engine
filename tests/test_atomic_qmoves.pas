@@ -13,6 +13,41 @@ begin
   Halt(1);
 end;
 
+// Compare the occupancy-only filter with actually playing every candidate,
+// including illegal captures. Castling has separate transit checks.
+procedure VerifyFilter(var board: TBoard; const full: TMoveList; count: integer);
+var pseudo: TMoveList; us, rights, n, i, j, move: integer;
+    undo: TAtomicUndo; legal: boolean;
+begin
+  us := board.SideToMove;
+  if (board.KingSq[us] = NonSq) or (board.KingSq[us xor 1] = NonSq) then Exit;
+  rights := board.CastleRights;
+  board.CastleRights := 0;
+  n := GeneratePseudoCaptures(0, board.Occupancy[us xor 1], board, pseudo);
+  n := n + GeneratePseudoMoves(n, not board.AllPieses, board, pseudo);
+  board.CastleRights := rights;
+  j := 0;
+  for i := 0 to n - 1 do
+  begin
+    move := pseudo[i].move;
+    if ((move shr 6) and 63) = board.KingSq[us xor 1] then Continue;
+    AtomicMakeMove(move, board, undo);
+    legal := (board.KingSq[us] <> NonSq) and
+      ((board.KingSq[us xor 1] = NonSq) or not AtomicInCheck(us, board));
+    AtomicUnmakeMove(board, undo);
+    if not legal then Continue;
+    Require((j < count) and (full[j].move = move), 'occupancy filter or move order');
+    Inc(j);
+  end;
+  while j < count do
+  begin
+    move := full[j].move;
+    Require(((move and 63) = board.KingSq[us]) and
+      (Abs(((move shr 6) and 63) - (move and 63)) = 2), 'unexpected non-castle');
+    Inc(j);
+  end;
+end;
+
 function Verify(var board: TBoard; var full: TMoveList): integer;
 var saved: TBoard; moves: TMoveList; count, i, j: integer; key, originalKey: Int64;
     expected, actual: TAtomicOutcome; inCheck, insufficient, legal: boolean;
@@ -21,6 +56,7 @@ begin
   Inc(positions);
   saved := board;
   Result := AtomicLegalMoves(board, full);
+  VerifyFilter(board, full, Result);
   expected := AtomicOutcomeWithHistory(board, true, []);
   inCheck := AtomicInCheck(board.SideToMove, board);
   if inCheck then Inc(checkedNodes);

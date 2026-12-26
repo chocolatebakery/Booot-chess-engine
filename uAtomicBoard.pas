@@ -43,15 +43,18 @@ implementation
 
 uses uAttacks, uHash;
 
-function AtomicInCheck(color: integer; var board: TBoard): boolean;
-var king, other: integer;
+function AtomicCheckers(color, king: integer; occupied: TBitBoard; var board: TBoard): TBitBoard; inline;
+var other: integer;
 begin
-  king := board.KingSq[color];
   other := board.KingSq[color xor 1];
-  if (king = NonSq) or (other = NonSq) then Exit(false);
-  if (KingAttacks[king] and Only[other]) <> 0 then Exit(false);
-  Result := (SquareAttackedBB(king, board.AllPieses, board) and
-    board.Occupancy[color xor 1]) <> 0;
+  if (king = NonSq) or (other = NonSq) then Exit(0);
+  if (KingAttacks[king] and Only[other]) <> 0 then Exit(0);
+  Result := SquareAttackedBB(king, occupied, board) and board.Occupancy[color xor 1];
+end;
+
+function AtomicInCheck(color: integer; var board: TBoard): boolean;
+begin
+  Result := AtomicCheckers(color, board.KingSq[color], board.AllPieses, board) <> 0;
 end;
 
 procedure AtomicRefresh(var board: TBoard);
@@ -83,14 +86,13 @@ begin
   board.PawnKey := CalcPawnKey(board);
   board.NonPawnKey[White] := CalcNonPawnKey(White, board);
   board.NonPawnKey[Black] := CalcNonPawnKey(Black, board);
-  board.CheckersBB := 0;
-  if AtomicInCheck(board.SideToMove, board) then
-    board.CheckersBB := SquareAttackedBB(board.KingSq[board.SideToMove],
-      board.AllPieses, board) and board.Occupancy[board.SideToMove xor 1];
+  board.CheckersBB := AtomicCheckers(board.SideToMove, board.KingSq[board.SideToMove],
+    board.AllPieses, board);
 end;
 
-procedure TogglePiece(var board: TBoard; square, piece: integer; adding: boolean);
-var color, typ, direction: integer; bit, z: Int64;
+// Undo restores the four saved keys directly. Only make needs Zobrist updates.
+procedure TogglePiece(var board: TBoard; square, piece: integer; adding, updateKeys: boolean); inline;
+var color, typ: integer; bit, z: Int64;
 begin
   if piece = Empty then Exit;
   if piece > 0 then color := White else color := Black;
@@ -105,13 +107,16 @@ begin
   else
   begin
     board.Pieses[typ] := board.Pieses[typ] xor bit;
-    if adding then direction := 1 else direction := -1;
-    Inc(board.NonPawnMat[color], direction * PieseTypValue[typ]);
+    if adding then Inc(board.NonPawnMat[color], PieseTypValue[typ])
+    else Dec(board.NonPawnMat[color], PieseTypValue[typ]);
   end;
-  z := PieseZobr[color, typ, square];
-  board.Key := board.Key xor z;
-  if typ = Pawn then board.PawnKey := board.PawnKey xor z
-  else board.NonPawnKey[color] := board.NonPawnKey[color] xor z;
+  if updateKeys then
+  begin
+    z := PieseZobr[color, typ, square];
+    board.Key := board.Key xor z;
+    if typ = Pawn then board.PawnKey := board.PawnKey xor z
+    else board.NonPawnKey[color] := board.NonPawnKey[color] xor z;
+  end;
 end;
 
 procedure ChangeSquare(var board: TBoard; square, newPiece: integer; var undo: TAtomicUndo);
@@ -126,9 +131,51 @@ begin
   undo.Changes[undo.ChangeCount].BeforePiece := oldPiece;
   undo.Changes[undo.ChangeCount].AfterPiece := newPiece;
   Inc(undo.ChangeCount);
-  TogglePiece(board, square, oldPiece, false);
+  TogglePiece(board, square, oldPiece, false, true);
   board.Pos[square] := newPiece;
-  TogglePiece(board, square, newPiece, true);
+  TogglePiece(board, square, newPiece, true, true);
+end;
+
+// A quiet move preserves material. Toggle both squares at once and retain
+// the same two ordered changes for the incremental NNUE accumulator.
+procedure Relocate(var board: TBoard; color, typ, fromSq, destSq: integer); inline;
+var mask: TBitBoard;
+begin
+  mask := Only[fromSq] or Only[destSq];
+  board.Occupancy[color] := board.Occupancy[color] xor mask;
+  board.AllPieses := board.AllPieses xor mask;
+  if typ = King then board.KingSq[color] := destSq
+  else board.Pieses[typ] := board.Pieses[typ] xor mask;
+  board.Pos[destSq] := board.Pos[fromSq];
+  board.Pos[fromSq] := Empty;
+end;
+
+procedure MakeQuiet(var board: TBoard; color, typ, fromSq, destSq: integer; var undo: TAtomicUndo); inline;
+var z: Int64;
+begin
+  undo.ChangeCount := 2;
+  undo.Changes[0].Square := fromSq;
+  undo.Changes[0].BeforePiece := board.Pos[fromSq];
+  undo.Changes[0].AfterPiece := Empty;
+  undo.Changes[1].Square := destSq;
+  undo.Changes[1].BeforePiece := Empty;
+  undo.Changes[1].AfterPiece := board.Pos[fromSq];
+  Relocate(board, color, typ, fromSq, destSq);
+  z := PieseZobr[color, typ, fromSq] xor PieseZobr[color, typ, destSq];
+  board.Key := board.Key xor z;
+  if typ = Pawn then board.PawnKey := board.PawnKey xor z
+  else board.NonPawnKey[color] := board.NonPawnKey[color] xor z;
+end;
+
+function CaptureSquare(const board: TBoard; destSq, color: integer): integer; inline;
+begin
+  if board.Pos[destSq] = Empty then Result := destSq - PawnPush[color]
+  else Result := destSq;
+end;
+
+function BlastNeighbours(const board: TBoard; destSq: integer): TBitBoard; inline;
+begin
+  Result := KingAttacks[destSq] and board.AllPieses and not board.Pieses[Pawn];
 end;
 
 procedure AtomicMakeMove(move: integer; var board: TBoard; var undo: TAtomicUndo);
@@ -163,16 +210,14 @@ begin
   if (typ = Pawn) or capture then board.Rule50 := 0;
   if color = Black then Inc(board.MoveNum);
   Inc(board.nullcnt);
-  ChangeSquare(board, fromSq, Empty, undo);
-
   if capture then
   begin
-    capSq := destSq;
-    if board.Pos[destSq] = Empty then capSq := destSq - PawnPush[color];
+    ChangeSquare(board, fromSq, Empty, undo);
+    capSq := CaptureSquare(board, destSq, color);
     board.CapturedPiese := board.Pos[capSq];
     ChangeSquare(board, capSq, Empty, undo);
     // The capturing piece also disappears; the centre remains empty.
-    victims := KingAttacks[destSq] and board.AllPieses and not board.Pieses[Pawn];
+    victims := BlastNeighbours(board, destSq);
     while victims <> 0 do
     begin
       sq := BitScanForward(victims);
@@ -185,10 +230,12 @@ begin
   begin
     if (typ = Pawn) and ((move and PromoteFlag) <> 0) then
     begin
+      ChangeSquare(board, fromSq, Empty, undo);
       p := (move shr 12) and 7;
       if color = Black then p := -p;
-    end;
-    ChangeSquare(board, destSq, p, undo);
+      ChangeSquare(board, destSq, p, undo);
+    end
+    else MakeQuiet(board, color, typ, fromSq, destSq, undo);
     if (typ = Pawn) and (Abs(destSq - fromSq) = 16) then
       board.EnPassSq := fromSq + PawnPush[color];
     if (typ = King) and (Abs(destSq - fromSq) = 2) then
@@ -205,21 +252,24 @@ begin
   board.SideToMove := color xor 1;
   board.Key := board.Key xor CastleZobr[board.CastleRights];
   if board.EnPassSq <> NonSq then board.Key := board.Key xor EnnPassZobr[board.EnPassSq];
-  board.CheckersBB := 0;
-  if AtomicInCheck(board.SideToMove, board) then
-    board.CheckersBB := SquareAttackedBB(board.KingSq[board.SideToMove],
-      board.AllPieses, board) and board.Occupancy[board.SideToMove xor 1];
+  board.CheckersBB := AtomicCheckers(board.SideToMove, board.KingSq[board.SideToMove],
+    board.AllPieses, board);
 end;
 
 procedure AtomicUnmakeMove(var board: TBoard; const undo: TAtomicUndo);
 var i, square: integer;
 begin
-  for i := undo.ChangeCount - 1 downto 0 do
+  // Captures leave no piece at the destination, promotions change its
+  // type and castling has four changes. Only an ordinary quiet matches.
+  if (undo.ChangeCount = 2) and (undo.Changes[1].AfterPiece = undo.Changes[0].BeforePiece) then
+    Relocate(board, undo.SideToMove, TypOfPiese[undo.Changes[0].BeforePiece],
+      undo.Changes[1].Square, undo.Changes[0].Square)
+  else for i := undo.ChangeCount - 1 downto 0 do
   begin
     square := undo.Changes[i].Square;
-    TogglePiece(board, square, undo.Changes[i].AfterPiece, false);
+    TogglePiece(board, square, undo.Changes[i].AfterPiece, false, false);
     board.Pos[square] := undo.Changes[i].BeforePiece;
-    TogglePiece(board, square, undo.Changes[i].BeforePiece, true);
+    TogglePiece(board, square, undo.Changes[i].BeforePiece, true, false);
   end;
   board.SideToMove := undo.SideToMove;
   board.EnPassSq := undo.EnPassSq;
@@ -254,16 +304,36 @@ end;
 
 // The generator has already checked castling rights and transit squares.
 function LegalCandidate(move, color: integer; var board: TBoard): boolean; inline;
-var undo: TAtomicUndo;
+var fromSq, destSq, king, other: integer; occupied, removed: TBitBoard;
 begin
-  // A king cannot capture or be captured directly. A blast that removes
-  // the enemy king wins immediately if our own king survives.
-  if TypOfPiese[board.Pos[(move shr 6) and 63]] = King then Exit(false);
-  if ((move and CaptureFlag) <> 0) and (TypOfPiese[board.Pos[move and 63]] = King) then Exit(false);
-  AtomicMakeMove(move, board, undo);
-  Result := (board.KingSq[color] <> NonSq) and
-    ((board.KingSq[color xor 1] = NonSq) or not AtomicInCheck(color, board));
-  AtomicUnmakeMove(board, undo);
+  fromSq := move and 63;
+  destSq := (move shr 6) and 63;
+  king := board.KingSq[color];
+  other := board.KingSq[color xor 1];
+  if (move and CaptureFlag) <> 0 then
+  begin
+    // Neither king may capture or be taken directly. Both source and
+    // victim vanish, including the off-centre pawn on en passant.
+    if (fromSq = king) or (destSq = other) then Exit(false);
+    removed := Only[fromSq] or Only[CaptureSquare(board, destSq, color)] or
+      BlastNeighbours(board, destSq);
+    if (removed and Only[king]) <> 0 then Exit(false);
+    if (removed and Only[other]) <> 0 then Exit(true);
+    occupied := board.AllPieses and not removed;
+  end
+  else
+  begin
+    if fromSq = king then
+    begin
+      // Only CastleAllowed emits these, after testing the final rook position.
+      if Abs(destSq - fromSq) = 2 then Exit(true);
+      king := destSq;
+    end;
+    occupied := (board.AllPieses and not Only[fromSq]) or Only[destSq];
+  end;
+  // No enemy piece moves. SquareAttackedBB masks attackers by the supplied
+  // occupancy, so removed pieces cannot attack and opened rays are visible.
+  Result := AtomicCheckers(color, king, occupied, board) = 0;
 end;
 
 function AtomicLegalMoves(var board: TBoard; var moves: TMoveList): integer;
