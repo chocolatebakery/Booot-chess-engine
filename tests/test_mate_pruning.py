@@ -58,6 +58,9 @@ class MatePruning(unittest.TestCase):
                     self.assertEqual(board.outcome().winner, winner)
 
     def test_observe_then_prune(self):
+        # Otherwise the root blast shortcut wins before any main-search
+        # node can exercise the mate-distance window.
+        self.s.send('setoption name BlastWin value false')
         off = self.s.search(WIN, 'go depth 5')
         self.assertEqual(counters(off)['enabled'], 0)
         self.assertGreater(counters(off)['lower'], 0)
@@ -92,6 +95,14 @@ class MatePruning(unittest.TestCase):
             self.assertEqual(row['bestmove'], 'g5h3')
 
     def test_persistent_and_parallel(self):
+        # Both pawn pushes vacate f7 and delay mate by one turn. Check
+        # the distance independently of the TT and thread tie-break.
+        self.s.send('setoption name SearchMode value reference')
+        for move in ('f7f5', 'f7f6'):
+            row = self.s.search(THREAT, 'go depth 4 searchmoves ' + move)
+            self.assertEqual(row['trace'][-1][1:3], ('mate', -2))
+            self.assertTrue(all(it[1] == 'cp' for it in row['trace'][:-1]))
+        self.s.send('setoption name SearchMode value atomic')
         for threads in (1, 4):
             self.s.send(f'setoption name Threads value {threads}')
             for option in ('PersistentTT', 'ReversibleTT', 'GroupedTT'):
@@ -105,7 +116,7 @@ class MatePruning(unittest.TestCase):
                     self.assertEqual(row['tt']['bytes'], 16 * 1024**2)
                     self.assertEqual(counters(row)['enabled'], int(enabled))
                     self.assertEqual(row['trace'][-1][1:3], ('mate', -2))
-                    self.assertEqual(row['bestmove'], 'f7f6')
+                    self.assertIn(row['bestmove'], ('f7f5', 'f7f6'))
             self.enable(True)
             row = self.s.search(START, 'go nodes 5000')
             self.assertTrue(any('reason nodes' in x and 'nodes 5000 ' in x for x in row['log']))
