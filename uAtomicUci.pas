@@ -1583,12 +1583,13 @@ begin
   end;
 end;
 
-function ValidFen(words: TStrings; offset: integer): boolean;
+// The move counters are optional, as in EPD.
+function ValidFen(words: TStrings; offset, fields: integer): boolean;
 var s, castling: string; i, rank, files, wk, bk, pieces, value, color, typ, extras: integer;
     c: char; counts: array[White..Black, Pawn..King] of integer;
 begin
   Result := false;
-  if words.Count < offset + 6 then Exit;
+  if (fields < 4) or (fields > 6) then Exit;
   FillChar(counts, SizeOf(counts), 0);
   s := words[offset];
   rank := 0; files := 0; wk := 0; bk := 0; pieces := 0;
@@ -1642,8 +1643,8 @@ begin
   s := words[offset + 3];
   if (s <> '-') and ((Length(s) <> 2) or not (s[1] in ['a'..'h']) or
      not (s[2] in ['3','6'])) then Exit;
-  if not TryStrToInt(words[offset + 4], value) or (value < 0) then Exit;
-  if not TryStrToInt(words[offset + 5], value) or (value < 1) then Exit;
+  for i := offset + 4 to offset + fields - 1 do
+    if not TryStrToInt(words[i], value) or (value < 0) then Exit;
   Result := true;
 end;
 
@@ -1657,10 +1658,13 @@ begin
   if words[1] = 'startpos' then begin fen := StartFen; startMoves := 2; end
   else if words[1] = 'fen' then
   begin
-    if not ValidFen(words, 2) then Exit;
+    startMoves := words.IndexOf('moves');
+    if startMoves < 0 then startMoves := words.Count;
+    if not ValidFen(words, 2, startMoves - 2) then Exit;
     fen := words[2];
-    for i := 3 to 7 do fen := fen + ' ' + words[i];
-    startMoves := 8;
+    for i := 3 to startMoves - 1 do fen := fen + ' ' + words[i];
+    if startMoves = 6 then fen := fen + ' 0';
+    if startMoves < 8 then fen := fen + ' 1';
   end else Exit;
   FillChar(candidate, SizeOf(candidate), 0);
   SetBoard(fen, candidate);
@@ -1795,6 +1799,7 @@ var line: string; words: TStringList; board: TBoard; keys: TKeys; worker: TSearc
     endgames: TAtomicEndgameMode;
     ending: TAtomicEnding;
     strong, neural: integer;
+    positionValid: boolean;
     net, newNet: PAtomicNetwork; filename, error: string; i, valueIndex, captureVictimWeight, paramValue, searchThreads, hashMB: integer;
     accumulator: TAtomicAccumulator; outcome: TAtomicOutcome;
 
@@ -1870,6 +1875,7 @@ begin
   captureVictimWeight := AtomicCaptureVictimWeightDefault;
   New(net);
   LoadInternalNetwork(net^);
+  positionValid := true;
   try
     FillChar(board, SizeOf(board), 0);
     SetBoard(StartFen, board);
@@ -2287,16 +2293,24 @@ begin
         SetBoard(StartFen, board);
         AtomicRefresh(board);
         SetLength(keys, 0);
+        positionValid := true;
       end
       else if words[0] = 'position' then
       begin
         StopWorker(worker);
-        if not SetPosition(words, board, keys) then
+        positionValid := SetPosition(words, board, keys);
+        if not positionValid then
         begin
           // Never let a rejected position silently repeat the previous one.
           if script <> nil then raise Exception.Create('invalid bench position: ' + line);
           SendLine('info string invalid position or illegal move');
         end;
+      end
+      else if (words[0] = 'go') and not positionValid then
+      begin
+        // The board still holds the previous position, so do not play from it.
+        SendLine('info string no valid position');
+        SendLine('bestmove 0000');
       end
       else if words[0] = 'perft' then
       begin
