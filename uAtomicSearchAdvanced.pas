@@ -1549,7 +1549,7 @@ var moves, oldQuiet, oldCaptures: TMoveList;
     alphaMove, quietCount, captureCount, counterMove, reduction: integer;
     inCheck, reduceMove, improving: boolean; undo: TAtomicUndo; previousHistoryHash: QWord;
     repetitionKey: Int64; scope: TAtomicMoveScope;
-    hasWin, measureLMR, checkWin, rfpCandidate, nullCut: boolean;
+    earlyProbe, hasWin, measureLMR, checkWin, rfpCandidate, nullCut: boolean;
     win, hashMove, orderingMove, nullScore, lmpLimit, extendMove: integer;
     fpGap, fpMargin, ordinal, probScore, probMove, strong: integer;
     probCandidate: boolean;
@@ -1560,6 +1560,14 @@ begin
   inCheck := AtomicInCheck(board.SideToMove, board);
   scope := amsLegal;
   if not inCheck and (ply <> state.ExcludedPly) then scope := amsDeferredQuiets;
+  // Avoid building the list on private TT cutoffs. Keep mate windows,
+  // immediate wins and synthetic searches on the ordinary path.
+  earlyProbe := (scope = amsDeferredQuiets) and (state.MoveTable <> nil) and
+    (state.Net <> nil) and (ply < AtomicSearchMaxPly) and
+    not state.UseMatePruning and (state.MateStats = nil) and
+    AtomicProvenOngoing(board, Slice(state.History, state.HistoryLength)) and
+    (not (abWin in state.BlastOptions) or not AtomicHasWinningCapture(board, win));
+  if earlyProbe and ProbeScore(board, depth, ply, alpha, beta, state, value) then Exit(value);
   if ResolveNode(board, ply, alpha, inCheck, scope, state, moves, count,
     repetitionKey, Result) then Exit;
   // Booot uSearch: bound the main search by the distance from the root.
@@ -1589,7 +1597,7 @@ begin
     hasWin := AtomicWinningCaptureInList(board, moves, count, win);
   if hasWin and checkWin then Exit(BlastWinScore(win, ply, state));
 
-  if ProbeScore(board, depth, ply, alpha, beta, state, value) then Exit(value);
+  if not earlyProbe and ProbeScore(board, depth, ply, alpha, beta, state, value) then Exit(value);
   if (state.Shared <> nil) and ProbeSharedScore(board, depth, alpha, beta, state, value) then
     Exit(value);
   originalAlpha := alpha;
