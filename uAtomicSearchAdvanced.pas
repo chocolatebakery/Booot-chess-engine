@@ -1322,49 +1322,41 @@ begin
   System.Move(state.Path.Moves[0], stats.Sample.Path.Moves[0], ply * SizeOf(integer));
 end;
 
-function Search(var board: TBoard; depth, ply, alpha, beta: integer;
-  var state: TAdvancedState; cut: boolean): integer;
-var outcome: TAtomicOutcome; moves, oldQuiet, oldCaptures: TMoveList;
-    count, i, j, move, value, searched, bestMove, originalAlpha, bonus,
-    alphaMove, quietCount, captureCount, counterMove, reduction: integer;
-    inCheck, quiescence, reduceMove, improving: boolean; undo: TAtomicUndo; previousHistoryHash: QWord;
-    repetitionKey: Int64; scope: TAtomicMoveScope;
-    defend, hasWin, measureLMR, checkWin, rfpCandidate, nullCut: boolean;
-    win, hashMove, orderingMove, nullScore, lmpLimit, extendMove: integer;
-    fpGap, fpMargin, ordinal, probScore, probMove, strong: integer;
-    probCandidate: boolean;
-    lateCandidate, fpCandidate, quietImproving, deltaEligible, deltaAudit: boolean;
+// Shared node accounting. The Search to FV handoff counts exactly once.
+function EnterNode(ply: integer; var state: TAdvancedState): boolean; inline;
 begin
   if state.PV <> nil then state.PV^.Lines[ply].Count := 0;
   if ((state.NodeLimit > 0) and (state.Nodes >= state.NodeLimit)) or
      (Assigned(state.Stop) and state.Stop(state.StopContext)) then
   begin
     state.Aborted := true;
-    Exit(0);
+    Exit(false);
   end;
   Inc(state.Nodes);
   if (state.PV <> nil) and (ply > state.PV^.SelDepth) then state.PV^.SelDepth := ply;
-  quiescence := depth <= 0;
-  if quiescence and (state.Stats <> nil) then Inc(state.Stats^.QNodes);
-  inCheck := AtomicInCheck(board.SideToMove, board);
-  scope := amsLegal;
-  if not inCheck and (ply <> state.ExcludedPly) then
-  begin
-    if not quiescence then scope := amsDeferredQuiets
-    else if state.UseQuiescence then scope := amsTactical;
-  end;
+  Result := true;
+end;
+
+function ResolveNode(var board: TBoard; ply, alpha: integer; inCheck: boolean;
+  scope: TAtomicMoveScope; var state: TAdvancedState; var moves: TMoveList;
+  out count: integer; out repetitionKey: Int64; out score: integer): boolean;
+var outcome: TAtomicOutcome; i: integer;
+begin
+  Result := true;
   outcome := AtomicSearchOutcome(board, true, Slice(state.History, state.HistoryLength),
     moves, count, repetitionKey, scope);
   if outcome <> aoOngoing then
   begin
     if ply = state.NullPly then state.NullTerminal := true;
-    Exit(ScoreOutcome(outcome, ply));
+    score := ScoreOutcome(outcome, ply);
+    Exit;
   end;
   if ply >= AtomicSearchMaxPly then
   begin
     // At the hard stack limit an unresolved check cannot use stand pat.
-    if state.UseQuiescence and inCheck then Exit(0);
-    Exit(StaticScore(board, ply, state));
+    if state.UseQuiescence and inCheck then score := 0
+    else score := StaticScore(board, ply, state);
+    Exit;
   end;
   if ply = state.ExcludedPly then
   begin
@@ -1380,13 +1372,187 @@ begin
     if count = 0 then
     begin
       state.OnlyMove := true;
-      Exit(alpha);
+      score := alpha;
+      Exit;
     end;
   end;
+  Result := false;
+end;
+
+function BlastWinScore(win, ply: integer; var state: TAdvancedState): integer; inline;
+begin
+  if state.Stats <> nil then Inc(state.Stats^.Wins);
+  if state.PV <> nil then
+  begin
+    state.PV^.Lines[ply].Moves[0] := win;
+    state.PV^.Lines[ply].Count := 1;
+    if state.PV^.SelDepth <= ply then state.PV^.SelDepth := ply + 1;
+  end;
+  Result := AtomicMateScore - ply - 1;
+end;
+
+procedure OrderNode(var board: TBoard; var moves: TMoveList; count, orderingMove,
+  ply: integer; inCheck: boolean; counterMove: integer; var state: TAdvancedState); inline;
+begin
+  if state.UseBoootOrdering then
+    AtomicPhasedOrderMoves(board, moves, count, orderingMove,
+      state.CaptureVictimWeight, ply, state.QuietHistory, state.KillerMoves, inCheck,
+      state.Continuation, @state.Contexts, counterMove, state.CaptureHistory)
+  else
+    OrderMoves(board, moves, count, orderingMove, state.CaptureVictimWeight,
+      ply, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts, inCheck, counterMove, state.CaptureHistory);
+end;
+
+function PushHistory(const board: TBoard; repetitionKey: Int64; ply: integer;
+  var state: TAdvancedState): QWord; inline;
+begin
+  // A synthetic pass establishes a repetition barrier. Do not record
+  // its position even within the isolated subtree.
+  Result := state.HistoryHash;
+  if ply <> state.NullPly then
+  begin
+    state.History[state.HistoryLength] := repetitionKey;
+    state.HistoryHash := NextHistoryHash(ScoreHistoryHash(state, board.Rule50), repetitionKey);
+    Inc(state.HistoryLength);
+  end;
+end;
+
+procedure PopHistory(previousHistoryHash: QWord; ply: integer; var state: TAdvancedState); inline;
+begin
+  if ply <> state.NullPly then Dec(state.HistoryLength);
+  state.HistoryHash := previousHistoryHash;
+end;
+
+// Booot FV. Search every legal evasion in check. Outside check, the
+// tactical generator also proves that at least one legal move exists.
+function AtomicFV(var board: TBoard; depth, ply, alpha, beta: integer;
+  var state: TAdvancedState): integer;
+var moves: TMoveList; undo: TAtomicUndo; scope: TAtomicMoveScope;
+    count, i, move, value, searched, bestMove, alphaMove, hashMove, win: integer;
+    inCheck, defend, deltaEligible, deltaAudit: boolean;
+    repetitionKey: Int64; previousHistoryHash: QWord;
+begin
+  if not EnterNode(ply, state) then Exit(0);
+  if state.Stats <> nil then Inc(state.Stats^.QNodes);
+  inCheck := AtomicInCheck(board.SideToMove, board);
+  scope := amsLegal;
+  if state.UseQuiescence and not inCheck and (ply <> state.ExcludedPly) then
+    scope := amsTactical;
+  if ResolveNode(board, ply, alpha, inCheck, scope, state, moves, count,
+    repetitionKey, Result) then Exit;
+  if ((abWin in state.BlastOptions) or (state.UseQuiescence and (abQ in state.BlastOptions)))
+     and AtomicWinningCaptureInList(board, moves, count, win) then
+    Exit(BlastWinScore(win, ply, state));
+  if not state.UseQuiescence then Exit(StaticScore(board, ply, state));
+
+  Result := -AtomicMateScore - 1;
+  // One extra defensive turn per quiescence path. Search all legal replies
+  // (including counter-wins and draws) without treating the threat as check.
+  deltaEligible := false;
+  defend := (scope = amsTactical) and (abQ in state.BlastOptions) and
+    not state.DefenceUsed and AtomicUnderBlastThreat(board);
+  if defend then
+  begin
+    count := AtomicLegalMoves(board, moves);
+    if state.Stats <> nil then Inc(state.Stats^.QDefences);
+    state.DefenceUsed := true;
+  end
+  else if not inCheck then
+  begin
+    Result := StaticScore(board, ply, state);
+    if Result >= beta then Exit;
+    if Result > alpha then alpha := Result;
+    if (state.Delta <> nil) and DeltaNode(board, moves, count, Result, alpha, beta) then
+    begin
+      deltaEligible := true;
+      state.StaticEvaluations[ply] := Result;
+    end;
+  end;
+
+  hashMove := TableMove(board, state.MoveTable);
+  OrderNode(board, moves, count, hashMove, ply, inCheck, 0, state);
+  previousHistoryHash := PushHistory(board, repetitionKey, ply, state);
+  searched := 0;
+  bestMove := 0;
+  alphaMove := 0;
+  for i := 0 to count - 1 do
+  begin
+    move := moves[i].move;
+    if state.TrackPath then state.Path.Moves[ply] := move;
+    // Always search the first tactical move, even in a null window.
+    deltaAudit := deltaEligible and (searched > 0) and DeltaCandidate(board, move, hashMove,
+      state.Path.Moves[ply - 1]);
+    if deltaAudit then
+    begin
+      Inc(state.Delta^.Candidates);
+      if state.UseDelta then
+      begin
+        // Match FV's fail-soft estimate. The estimate never exceeds alpha.
+        value := state.StaticEvaluations[ply] + AtomicDeltaMargin;
+        if value > Result then Result := value;
+        Continue;
+      end;
+    end;
+    if (state.Continuation <> nil) or (state.CounterMoves <> nil) then
+      AtomicRecordMoveContext(state.Contexts[ply], board, move, inCheck);
+    AtomicMakeMove(move, board, undo);
+    if state.CounterMoves <> nil then
+      AtomicFinalizeCounterContext(state.Contexts[ply], board);
+    if state.Net <> nil then
+      AtomicNNUpdateDeltas(state.Net^, undo, state.Accumulators[ply], state.Accumulators[ply + 1]);
+    value := -AtomicFV(board, depth - 1, ply + 1, -beta, -alpha, state);
+    AtomicUnmakeMove(board, undo);
+    if state.Aborted then Break;
+    Inc(searched);
+    if deltaAudit then
+      AuditPrunedMove(state.Delta^, state, ply, depth, i + 1, AtomicDeltaMargin, beta, value);
+    if value > Result then begin Result := value; bestMove := move; end;
+    if value > alpha then
+    begin
+      if (state.PV <> nil) and (value < beta) then AtomicExtendPV(state.PV^, ply, move);
+      alpha := value;
+      alphaMove := move;
+      if alpha >= beta then Break;
+    end;
+  end;
+  PopHistory(previousHistoryHash, ply, state);
+  if defend then state.DefenceUsed := false;
+  if state.Aborted then Exit;
+  if (state.MoveTable <> nil) and state.MoveTable^.BoootTTMove then
+  begin
+{$IFDEF ATOMIC_GUARDED_PLAY}
+    // An FV move can update an existing key but cannot evict another one.
+    if AtomicTTFindIndex(state.MoveTable, board.Key) < 0 then Exit;
+{$ENDIF}
+    StoreTableMove(board, alphaMove, state.MoveTable);
+  end
+  else StoreTableMove(board, bestMove, state.MoveTable);
+end;
+
+function Search(var board: TBoard; depth, ply, alpha, beta: integer;
+  var state: TAdvancedState; cut: boolean): integer;
+var moves, oldQuiet, oldCaptures: TMoveList;
+    count, i, j, move, value, searched, bestMove, originalAlpha, bonus,
+    alphaMove, quietCount, captureCount, counterMove, reduction: integer;
+    inCheck, reduceMove, improving: boolean; undo: TAtomicUndo; previousHistoryHash: QWord;
+    repetitionKey: Int64; scope: TAtomicMoveScope;
+    hasWin, measureLMR, checkWin, rfpCandidate, nullCut: boolean;
+    win, hashMove, orderingMove, nullScore, lmpLimit, extendMove: integer;
+    fpGap, fpMargin, ordinal, probScore, probMove, strong: integer;
+    probCandidate: boolean;
+    lateCandidate, fpCandidate, quietImproving: boolean;
+begin
+  if depth <= 0 then Exit(AtomicFV(board, depth, ply, alpha, beta, state));
+  if not EnterNode(ply, state) then Exit(0);
+  inCheck := AtomicInCheck(board.SideToMove, board);
+  scope := amsLegal;
+  if not inCheck and (ply <> state.ExcludedPly) then scope := amsDeferredQuiets;
+  if ResolveNode(board, ply, alpha, inCheck, scope, state, moves, count,
+    repetitionKey, Result) then Exit;
   // Booot uSearch: bound the main search by the distance from the root.
   // Terminal outcomes (including draws) take priority. Never cache a
   // window closed here as an exact score, or invent a continuation.
-  if not quiescence and (state.UseMatePruning or (state.MateStats <> nil)) then
+  if (state.UseMatePruning or (state.MateStats <> nil)) then
   begin
     if state.MateStats <> nil then
     begin
@@ -1405,23 +1571,10 @@ begin
   measureLMR := (depth >= 3) and state.UseLMR and
     ((abLMR in state.BlastOptions) or (state.Stats <> nil));
   hasWin := false;
-  checkWin := (abWin in state.BlastOptions) or (quiescence and state.UseQuiescence and
-    (abQ in state.BlastOptions));
+  checkWin := abWin in state.BlastOptions;
   if checkWin or measureLMR then
     hasWin := AtomicWinningCaptureInList(board, moves, count, win);
-  if hasWin and checkWin then
-  begin
-    if state.Stats <> nil then Inc(state.Stats^.Wins);
-    if state.PV <> nil then
-    begin
-      state.PV^.Lines[ply].Moves[0] := win;
-      state.PV^.Lines[ply].Count := 1;
-      if state.PV^.SelDepth <= ply then state.PV^.SelDepth := ply + 1;
-    end;
-    Exit(AtomicMateScore - ply - 1);
-  end;
-  if (depth <= 0) and not state.UseQuiescence then
-    Exit(StaticScore(board, ply, state));
+  if hasWin and checkWin then Exit(BlastWinScore(win, ply, state));
 
   if ProbeScore(board, depth, ply, alpha, beta, state, value) then Exit(value);
   if (state.Shared <> nil) and ProbeSharedScore(board, depth, alpha, beta, state, value) then
@@ -1433,12 +1586,12 @@ begin
   fpGap := 0;
   quietImproving := false;
   rfpCandidate := false;
-  if not quiescence then hashMove := TableMove(board, state.MoveTable);
+  hashMove := TableMove(board, state.MoveTable);
   if ((state.Correction <> nil) or state.UseBoootImproving or state.UseRFP or (state.RFPStats <> nil) or
 {$IFDEF ATOMIC_GUARDED_PLAY}
-      state.QuietPruning) and not quiescence then
+      state.QuietPruning) then
 {$ELSE}
-      (state.QuietPruning and (depth >= 2))) and not quiescence then
+      (state.QuietPruning and (depth >= 2))) then
 {$ENDIF}
   begin
     // Match Booot's -infinity sentinel for an ancestor in check. Evaluations
@@ -1492,33 +1645,9 @@ begin
     QuietPruningLimits(board, moves, count, depth, ply, alpha, beta, state,
       lmpLimit, fpGap, quietImproving);
   counterMove := 0;
-  if (state.CounterMoves <> nil) and (ply > 0) and not inCheck and not quiescence then
+  if (state.CounterMoves <> nil) and (ply > 0) and not inCheck then
     counterMove := AtomicCounterMove(state.CounterMoves^, state.Contexts[ply - 1]);
   Result := -AtomicMateScore - 1;
-  // One extra defensive turn per quiescence path. Search all legal replies
-  // (including counter-wins and draws) without treating the threat as check.
-  deltaEligible := false;
-  defend := (scope = amsTactical) and (abQ in state.BlastOptions) and
-    not state.DefenceUsed and AtomicUnderBlastThreat(board);
-  if defend then
-  begin
-    count := AtomicLegalMoves(board, moves);
-    if state.Stats <> nil then Inc(state.Stats^.QDefences);
-    state.DefenceUsed := true;
-  end
-  else if quiescence and not inCheck then
-  begin
-    Result := StaticScore(board, ply, state);
-    if Result >= beta then Exit;
-    if Result > alpha then alpha := Result;
-    if (state.Delta <> nil) and DeltaNode(board, moves, count, Result, alpha, beta) then
-    begin
-      deltaEligible := true;
-      state.StaticEvaluations[ply] := Result;
-    end;
-  end;
-
-  if quiescence then hashMove := TableMove(board, state.MoveTable);
   // A foreign move can only reorder the generated list. All pruning and
   // singular tests still see the private hashMove. Scratch probes have no SMP.
   orderingMove := hashMove;
@@ -1527,13 +1656,7 @@ begin
     orderingMove := state.SMP^.Hints.Suggest(board.Key, state.SMP^.Index);
     if orderingMove <> 0 then Inc(state.SMP^.Hits);
   end;
-  if state.UseBoootOrdering then
-    AtomicPhasedOrderMoves(board, moves, count, orderingMove,
-      state.CaptureVictimWeight, ply, state.QuietHistory, state.KillerMoves, inCheck,
-      state.Continuation, @state.Contexts, counterMove, state.CaptureHistory)
-  else
-    OrderMoves(board, moves, count, orderingMove, state.CaptureVictimWeight,
-      ply, state.QuietHistory, state.KillerMoves, state.Continuation, @state.Contexts, inCheck, counterMove, state.CaptureHistory);
+  OrderNode(board, moves, count, orderingMove, ply, inCheck, counterMove, state);
   extendMove := 0;
   if (state.Exclusion <> nil) and (depth >= AtomicSingularDepth) and
      (state.SingularLeft or (state.Singular^.Mode = lmAudit)) then
@@ -1542,15 +1665,7 @@ begin
       extendMove := hashMove;
     if state.Aborted then Exit(0);
   end;
-  // A synthetic pass establishes a repetition barrier. Do not record
-  // its position even within the isolated subtree.
-  previousHistoryHash := state.HistoryHash;
-  if ply <> state.NullPly then
-  begin
-    state.History[state.HistoryLength] := repetitionKey;
-    state.HistoryHash := NextHistoryHash(ScoreHistoryHash(state, board.Rule50), repetitionKey);
-    Inc(state.HistoryLength);
-  end;
+  previousHistoryHash := PushHistory(board, repetitionKey, ply, state);
   searched := 0;
   ordinal := 0;
   bestMove := 0;
@@ -1561,23 +1676,9 @@ begin
   begin
     move := moves[i].move;
     if state.TrackPath then state.Path.Moves[ply] := move;
-    // Always search the first tactical move, even in a null window.
-    deltaAudit := deltaEligible and (searched > 0) and DeltaCandidate(board, move, hashMove,
-      state.Path.Moves[ply - 1]);
-    if deltaAudit then
-    begin
-      Inc(state.Delta^.Candidates);
-      if state.UseDelta then
-      begin
-        // Match FV's fail-soft estimate. The estimate never exceeds alpha.
-        value := state.StaticEvaluations[ply] + AtomicDeltaMargin;
-        if value > Result then Result := value;
-        Continue;
-      end;
-    end;
 {$IFDEF ATOMIC_GUARDED_PLAY}
     // Only prune later non-promotion captures in a shallow null window.
-    if not quiescence and (depth <= 4) and not inCheck and (searched > 0) and (move <> hashMove) and
+    if (depth <= 4) and not inCheck and (searched > 0) and (move <> hashMove) and
        (beta = alpha + 1) and (Result > -AtomicMateScore + AtomicSearchMaxPly) and
        ((move and CapPromoFlag) = CaptureFlag) and
        (AtomicCaptureGain(move, board) < -83 * depth) then Continue;
@@ -1692,7 +1793,7 @@ begin
         (beta = alpha + 1) and not cut);
       state.SingularLeft := true;
     end
-    else if state.UsePVS and not quiescence and (searched > 0) then
+    else if state.UsePVS and (searched > 0) then
     begin
       if reduceMove then
       begin
@@ -1722,8 +1823,6 @@ begin
     AtomicUnmakeMove(board, undo);
     if state.Aborted then Break;
     Inc(searched);
-    if deltaAudit then
-      AuditPrunedMove(state.Delta^, state, ply, depth, i + 1, AtomicDeltaMargin, beta, value);
     if lateCandidate then
       AuditPrunedMove(state.LMP^, state, ply, depth, searched, lmpLimit, beta, value);
     if fpCandidate then
@@ -1741,16 +1840,16 @@ begin
     begin
       // Conservative first experiment: learn from searched quiet cutoffs.
       // Original Booot also records quiet best moves and TT cutoffs.
-      if (state.CounterMoves <> nil) and (ply > 0) and not quiescence and
+      if (state.CounterMoves <> nil) and (ply > 0) and
          ((move and CapPromoFlag) = 0) then
         AtomicRememberCounterMove(state.CounterMoves^, state.Contexts[ply - 1], move);
-      if (state.KillerMoves <> nil) and not quiescence and ((move and CapPromoFlag) = 0) and
+      if (state.KillerMoves <> nil) and ((move and CapPromoFlag) = 0) and
          (state.KillerMoves^[ply, 0] <> move) then
       begin
         state.KillerMoves^[ply, 1] := state.KillerMoves^[ply, 0];
         state.KillerMoves^[ply, 0] := move;
       end;
-      if (state.QuietHistory <> nil) and not quiescence and ((move and CapPromoFlag) = 0) then
+      if (state.QuietHistory <> nil) and ((move and CapPromoFlag) = 0) then
       begin
         bonus := depth * depth * 16;
         if bonus > 1024 then bonus := 1024;
@@ -1759,7 +1858,7 @@ begin
           if (moves[j].move and CapPromoFlag) = 0 then
             UpdateQuietHistory(state.QuietHistory^, board, moves[j].move, -bonus);
       end;
-      if (state.Continuation <> nil) and not state.UseBoootContinuationUpdates and not quiescence and
+      if (state.Continuation <> nil) and not state.UseBoootContinuationUpdates and
          (((move and CapPromoFlag) = 0) or
           (state.UseContinuationCapturePenalty and ((move and CaptureFlag) <> 0))) then
       begin
@@ -1783,21 +1882,19 @@ begin
     // not the alpha-improving move when it was searched. Promotions remain
     // tactical here under the existing Atomic classification.
     if (state.Continuation <> nil) and state.UseBoootContinuationUpdates and
-       not quiescence and (move <> alphaMove) and ((move and CapPromoFlag) = 0) then
+       (move <> alphaMove) and ((move and CapPromoFlag) = 0) then
     begin
       oldQuiet[quietCount].move := move;
       Inc(quietCount);
     end;
-    if (state.CaptureHistory <> nil) and not quiescence and
+    if (state.CaptureHistory <> nil) and
        (move <> alphaMove) and ((move and CaptureFlag) <> 0) then
     begin
       oldCaptures[captureCount].move := move;
       Inc(captureCount);
     end;
   end;
-  if ply <> state.NullPly then Dec(state.HistoryLength);
-  if defend then state.DefenceUsed := false;
-  state.HistoryHash := previousHistoryHash;
+  PopHistory(previousHistoryHash, ply, state);
   if not state.Aborted then
   begin
     if probCandidate then
@@ -1806,15 +1903,15 @@ begin
       VerifyNullMove(state.NMP^, state, depth, ply, beta, nullScore, Result, bestMove);
     if rfpCandidate and (state.RFPStats <> nil) then
       VerifyReverseFutility(state.RFPStats^.ByDepth[depth], state, ply, beta, Result, bestMove);
-    if (state.CaptureHistory <> nil) and not quiescence and (alphaMove <> 0) then
+    if (state.CaptureHistory <> nil) and (alphaMove <> 0) then
       AtomicBoootUpdateCaptures(state.CaptureHistory^, board, alphaMove,
         depth, Result - beta, oldCaptures, captureCount);
     if (state.Continuation <> nil) and state.UseBoootContinuationUpdates and
-       not quiescence and (alphaMove <> 0) then
+       (alphaMove <> 0) then
       AtomicBoootUpdateContinuations(state.Continuation^, state.Contexts, ply,
         board, alphaMove, depth, Result - beta, oldQuiet, quietCount,
         state.UseBoootContinuationBonus);
-    if (state.Correction <> nil) and not quiescence and not inCheck and
+    if (state.Correction <> nil) and not inCheck and
        ((state.Endgames = egOff) or (AtomicSpecialCases(board, state.Endgames, strong) = aeNone)) then
       AtomicLearnCorrection(board, state.Correction^, depth, bestMove, Result,
         state.StaticEvaluations[ply], originalAlpha, beta);
@@ -1822,15 +1919,7 @@ begin
     // move for this key. StoreScore still writes the upper bound and
     // clears any unrelated move when it replaces a different key.
     if (state.MoveTable <> nil) and state.MoveTable^.BoootTTMove then
-{$IFDEF ATOMIC_GUARDED_PLAY}
-    begin
-      // A quiescence move may update its own entry, never evict another one.
-      if not quiescence or (AtomicTTFindIndex(state.MoveTable, board.Key) >= 0) then
-        StoreTableMove(board, alphaMove, state.MoveTable);
-    end
-{$ELSE}
       StoreTableMove(board, alphaMove, state.MoveTable)
-{$ENDIF}
     else
       StoreTableMove(board, bestMove, state.MoveTable);
     StoreScore(board, depth, ply, originalAlpha, beta, Result, state);
