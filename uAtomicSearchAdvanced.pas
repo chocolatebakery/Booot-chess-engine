@@ -582,10 +582,11 @@ var index: SizeInt; entry: ^TAtomicMoveEntry;
 begin
   Result := false;
   // User callbacks may be stateful. Only cache the immutable network evaluator.
-  if (state.MoveTable = nil) or (state.Net = nil) or (depth <= 0) then Exit;
+  if (state.MoveTable = nil) or (state.Net = nil) or (depth < 0) then Exit;
   index := AtomicTTFindIndex(state.MoveTable, board.Key);
   if index < 0 then Exit;
   entry := @state.MoveTable^.Entries[index];
+  if (depth = 0) and (entry^.Depth <> 0) then Exit;
   if not CompatibleScore(board, state, entry) then Exit;
   if (entry^.Depth <> depth) or (entry^.ScoreAge <> state.MoveTable^.Age) then
   begin
@@ -613,9 +614,13 @@ procedure StoreScore(const board: TBoard; depth, ply, alpha, beta, score: intege
   const state: TAdvancedState);
 var index: SizeUInt; entry: ^TAtomicMoveEntry;
 begin
-  if (state.MoveTable = nil) or (state.Net = nil) or (depth <= 0) then Exit;
+  if (state.MoveTable = nil) or (state.Net = nil) or (depth < 0) then Exit;
   index := AtomicTTSelectIndex(state.MoveTable, board.Key);
   entry := @state.MoveTable^.Entries[index];
+  // FV may fill an empty slot or update its own score. Never replace
+  // a main-search bound or evict another key to save a leaf.
+  if (depth = 0) and ((entry^.Bound <> 0) or (entry^.Move <> 0)) and
+     ((entry^.Key <> board.Key) or ((entry^.Bound <> 0) and (entry^.Depth > 0))) then Exit;
   if entry^.Key <> board.Key then begin entry^.Key := board.Key; entry^.Move := 0; end;
   entry^.HistoryHash := EvaluationHash(state, board.Rule50);
   entry^.Age := state.MoveTable^.Age;
@@ -650,7 +655,7 @@ begin
   if score <= alpha then entry^.Bound := 3
   else if score >= beta then entry^.Bound := 2
   else entry^.Bound := 1;
-  if (state.Shared <> nil) and (depth <= 2) then
+  if (state.Shared <> nil) and (depth > 0) and (depth <= 2) then
     if state.Shared.Publish(entry^, state.SMP^.Index) then Inc(state.SMP^.ScoreWrites);
 end;
 
@@ -1429,6 +1434,9 @@ function AtomicFV(var board: TBoard; depth, ply, alpha, beta: integer;
   var state: TAdvancedState): integer;
 var moves: TMoveList; undo: TAtomicUndo; scope: TAtomicMoveScope;
     count, i, move, value, searched, bestMove, alphaMove, hashMove, win: integer;
+{$IFDEF ATOMIC_FV_TT}
+    cache: boolean; originalAlpha: integer;
+{$ENDIF}
     standPat: integer; earlyEval, inCheck, defend, deltaEligible, deltaAudit: boolean;
     repetitionKey: Int64; previousHistoryHash: QWord;
 begin
@@ -1444,12 +1452,26 @@ begin
   earlyEval := (scope = amsTactical) and (state.Net <> nil) and
     (ply < AtomicSearchMaxPly) and not (abQ in state.BlastOptions) and
     AtomicProvenOngoing(board, Slice(state.History, state.HistoryLength));
+{$IFDEF ATOMIC_FV_TT}
+  // Like Booot FV, only cut outside the PV. Keep path-dependent
+  // defence budgets, delta audits and mutable evaluations isolated.
+  originalAlpha := alpha;
+  cache := state.UseQuiescence and (state.MoveTable <> nil) and (state.Net <> nil)
+    and (beta = alpha + 1) and (ply <> state.ExcludedPly) and (state.Correction = nil)
+    and (state.Delta = nil) and not (abQ in state.BlastOptions);
+  if cache and earlyEval and ProbeScore(board, 0, ply, alpha, beta, state, value) then Exit(value);
+{$ENDIF}
   if earlyEval then
   begin
     standPat := StaticScore(board, ply, state);
     if (standPat >= beta) and
        (not (abWin in state.BlastOptions) or not AtomicHasWinningCapture(board, win)) then
+    begin
+{$IFDEF ATOMIC_FV_TT}
+      if cache then StoreScore(board, 0, ply, alpha, beta, standPat, state);
+{$ENDIF}
       Exit(standPat);
+    end;
   end;
   if ResolveNode(board, ply, alpha, inCheck, scope, state, moves, count,
     repetitionKey, Result) then Exit;
@@ -1457,6 +1479,9 @@ begin
      and AtomicWinningCaptureInList(board, moves, count, win) then
     Exit(BlastWinScore(win, ply, state));
   if not state.UseQuiescence then Exit(StaticScore(board, ply, state));
+{$IFDEF ATOMIC_FV_TT}
+  if cache and not earlyEval and ProbeScore(board, 0, ply, alpha, beta, state, value) then Exit(value);
+{$ENDIF}
 
   Result := -AtomicMateScore - 1;
   // One extra defensive turn per quiescence path. Search all legal replies
@@ -1473,7 +1498,13 @@ begin
   else if not inCheck then
   begin
     if earlyEval then Result := standPat else Result := StaticScore(board, ply, state);
-    if Result >= beta then Exit;
+    if Result >= beta then
+    begin
+{$IFDEF ATOMIC_FV_TT}
+      if cache then StoreScore(board, 0, ply, alpha, beta, Result, state);
+{$ENDIF}
+      Exit;
+    end;
     if Result > alpha then alpha := Result;
     if (state.Delta <> nil) and DeltaNode(board, moves, count, Result, alpha, beta) then
     begin
@@ -1531,6 +1562,9 @@ begin
   PopHistory(previousHistoryHash, ply, state);
   if defend then state.DefenceUsed := false;
   if state.Aborted then Exit;
+{$IFDEF ATOMIC_FV_TT}
+  if cache then StoreScore(board, 0, ply, originalAlpha, beta, Result, state);
+{$ENDIF}
   if (state.MoveTable <> nil) and state.MoveTable^.BoootTTMove then
   begin
 {$IFDEF ATOMIC_GUARDED_PLAY}
