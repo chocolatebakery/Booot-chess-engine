@@ -1893,7 +1893,7 @@ begin
   useReversibleTT := true;
   deeperTT := DefaultDeeperTT;
   boootTTMove := true;
-  partialIteration := false;
+  partialIteration := true;
   endgames := egFull;
   InitAtomicBitbase;
   blastOptions := [abWin];
@@ -1959,7 +1959,7 @@ begin
         SendLine('option name CaptureHistory type check default false');
         SendLine('option name RootCaptureHistory type check default false');
         SendLine('option name BoootTime type check default true');
-        SendLine('option name PartialIteration type check default false');
+        SendLine('option name PartialIteration type check default true');
         SendLine('option name Aspiration type check default true');
         SendLine('option name AspirationFailHighReduction type check default false');
         SendLine('option name BoootOrdering type check default false');
