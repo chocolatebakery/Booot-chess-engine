@@ -1859,7 +1859,7 @@ begin
   boootSMP := false;
   boootSharedTT := false;
   matePruning := false;
-  reverseFutility := false;
+  reverseFutility := true;
   nullMode := nmOn;
   lateMode := DefaultQuietPruning;
   futilityMode := DefaultQuietPruning;
@@ -1936,7 +1936,7 @@ begin
         SendLine('option name FutilityPruning type combo default ' + QuietNames[DefaultQuietPruning] + ' var off var audit var on');
         SendLine('option name LateMovePruning type combo default ' + QuietNames[DefaultQuietPruning] + ' var off var audit var on');
         SendLine('option name NullMovePruning type combo default on var off var audit var on');
-        SendLine('option name ReverseFutility type check default false');
+        SendLine('option name ReverseFutility type check default true');
         SendLine('option name MateDistancePruning type check default false');
         SendLine('option name AtomicEndgames type combo default full var off var bitbase var full');
         SendLine('option name BlastWin type check default true');

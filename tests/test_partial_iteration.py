@@ -17,7 +17,7 @@ GEN01 = 'd79ee2299cfe36e4414994c40df470a97da780eaab4e5aa31eb505e2e07af31c'
 @unittest.skipUnless(NET.exists() and hashlib.sha256(NET.read_bytes()).hexdigest() == GEN01, 'needs the Gen01 net')
 class PartialIteration(unittest.TestCase):
     def go(self, value):
-        return run(ENGINE, 'position fen ' + FEN, 'go nodes 20000', 1, options={} if value is None else dict(PartialIteration=value))
+        return run(ENGINE, 'position fen ' + FEN, 'go nodes 20000', 1, options=dict(ReverseFutility='false') if value is None else dict(ReverseFutility='false', PartialIteration=value))
 
     def test_only_a_proven_move_replaces_the_last_iteration(self):
         off, on = self.go('false'), self.go('true')

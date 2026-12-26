@@ -16,7 +16,7 @@ class ReverseFutility(unittest.TestCase):
         self.s = Session(ENGINE)
         self.addCleanup(self.s.close)
         options = self.s.setup()
-        self.assertIn('option name ReverseFutility type check default false', options)
+        self.assertIn('option name ReverseFutility type check default true', options)
 
     def enable(self, enabled):
         self.s.send('setoption name ReverseFutility value ' + str(enabled).lower())
@@ -24,7 +24,7 @@ class ReverseFutility(unittest.TestCase):
     def test_shadow_and_cutoffs(self):
         # Exercise verified misses at both depths with each reference network.
         gen01 = hashlib.sha256(NET.read_bytes()).hexdigest().startswith('d79ee229')
-        pos = dict(positions())['opening_166' if gen01 else 'opening_70']
+        pos = dict(positions())['game_22' if gen01 else 'opening_70']
         for enabled in (False, True):
             self.enable(enabled)
             self.s.send('setoption name SearchDiagnostics value false')
@@ -44,7 +44,12 @@ class ReverseFutility(unittest.TestCase):
                 head, path = line.split(' path ')
                 parts = head.split()[3:]
                 fields = dict(zip(parts[::2], parts[1::2], strict=True))
-                board = chess.variant.AtomicBoard(pos.split(' fen ')[1])
+                if pos.startswith('position startpos moves '):
+                    board = chess.variant.AtomicBoard()
+                    for move in pos.split()[3:]:
+                        board.push_uci(move)
+                else:
+                    board = chess.variant.AtomicBoard(pos.split(' fen ')[1])
                 for move in path.split():
                     board.push_uci(move)
                 self.assertFalse(board.is_check())
