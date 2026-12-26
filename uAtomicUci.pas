@@ -1896,7 +1896,7 @@ begin
   partialIteration := true;
   endgames := egFull;
   InitAtomicBitbase;
-  blastOptions := [abWin];
+  blastOptions := [abWin, abTreeRep];
   searchThreads := 1;
   hashMB := AtomicDefaultHashMB;
   captureVictimWeight := AtomicCaptureVictimWeightDefault;
@@ -1942,7 +1942,7 @@ begin
         SendLine('option name BlastWin type check default true');
         SendLine('option name BlastLMR type check default false');
         SendLine('option name BlastQ type check default false');
-        SendLine('option name TreeRepetition type check default false');
+        SendLine('option name TreeRepetition type check default true');
         SendLine('option name BoootSMP type check default false');
         SendLine('option name BoootSharedTT type check default false');
         SendLine('option name BoootRootBalance type check default false');

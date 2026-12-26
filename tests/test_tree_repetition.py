@@ -14,7 +14,7 @@ CYCLE = ' g1f3 g8f6 f3g1 f6g8'
 class TreeRepetition(unittest.TestCase):
     def score(self, position, go, options):
         row, _ = measure(ENGINE, position, go, options)  # replays every PV
-        self.assertIn('option name TreeRepetition type check default false', row['log'])
+        self.assertIn('option name TreeRepetition type check default true', row['log'])
         return list(iterations(row))[-1]
 
     def test_game_history_still_needs_three(self):
